@@ -1,60 +1,61 @@
 # Scopivo
 
-面向本地大模型推理后端的终端监控 TUI：第一期接入 llama.cpp（muse / minicpm5 等），后续接入 Strata 等引擎；界面与 `strata monitor` 的 Overview 对齐。
-第一期只实现 Overview（视图 1）；方案与后续设计见 `SCOPIVO.md`。
+A terminal TUI for monitoring local LLM inference backends: Phase 1 integrates llama.cpp (muse / minicpm5, etc.), with Strata and other engines planned next. The layout aligns with the `strata monitor` Overview.
 
-## 构建
+Phase 1 implements only Overview (view 1); see `SCOPIVO.md` for the design and future plans.
+
+## Build
 
 ```bash
 cd /home/simba/sync/projects/scopivo
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o scopivo .
 ```
 
-Go 1.27+；依赖 Bubble Tea v1.3.11、Lip Gloss v1.1.1。
+Requires Go 1.27+; dependencies are Bubble Tea v1.3.11 and Lip Gloss v1.1.1.
 
-## 运行
+## Run
 
 ```bash
 ./scopivo --url http://127.0.0.1:8081
-./scopivo --url http://127.0.0.1:8081 --once   # 一次性纯文本快照
-./scopivo --url http://127.0.0.1:8081 --json   # 一次性 JSON 快照
+./scopivo --url http://127.0.0.1:8081 --once   # one-shot plain-text snapshot
+./scopivo --url http://127.0.0.1:8081 --json   # one-shot JSON snapshot
 ./scopivo --version
 ```
 
-### 参数
+### Flags
 
-| 参数 | 默认值 | 说明 |
+| Flag | Default | Description |
 | --- | --- | --- |
-| `--url` | `http://127.0.0.1:8081` | llama.cpp server 地址 |
-| `--log` | 自动探测 | llama-server 日志；默认从 `/proc/<pid>/fd/1` 或 `/tmp/opencode/{muse,minicpm5}-model.log` 查找 |
-| `--interval` | `1s` | 轮询间隔 |
-| `--once` | | 输出一次纯文本 Overview 后退出 |
-| `--json` | | 输出一次 JSON `Snapshot` 后退出 |
-| `--theme` | `dark` | `dark` 或 `light` |
-| `--glyphs` | `unicode` | `unicode` 或 `ascii` |
-| `--no-color` | | 关闭 TUI 的 ANSI 颜色 |
-| `--version` | | 打印版本 |
+| `--url` | `http://127.0.0.1:8081` | llama.cpp server URL |
+| `--log` | auto-detected | llama-server log; defaults to `/proc/<pid>/fd/1` or `/tmp/opencode/{muse,minicpm5}-model.log` |
+| `--interval` | `1s` | poll interval |
+| `--once` | | print one plain-text Overview and exit |
+| `--json` | | print one JSON `Snapshot` and exit |
+| `--theme` | `dark` | `dark` or `light` |
+| `--glyphs` | `unicode` | `unicode` or `ascii` |
+| `--no-color` | | disable ANSI colors in the TUI |
+| `--version` | | print the version |
 
-### 按键
+### Keys
 
-| 按键 | 作用 |
+| Key | Action |
 | --- | --- |
-| `Space` | 冻结 / 恢复自动刷新（冻结时 `r` 仍可手动拉取一次，标记保持 `[FROZEN]`） |
-| `r` | 立即刷新 |
-| `t` | 切换 dark / light 主题 |
-| `?` 或 `Esc` | 显示 / 关闭按键帮助 |
-| `↑`/`↓`、`k`/`j`、`PgUp`/`PgDn`、`Home`/`End` | 滚动 Recent requests 列表 |
-| `q` / `Ctrl+C` | 退出 |
+| `Space` | freeze / resume automatic refresh (while frozen, `r` still performs one manual fetch and the marker stays `[FROZEN]`) |
+| `r` | refresh now |
+| `t` | toggle dark / light theme |
+| `?` or `Esc` | show / hide key help |
+| `↑`/`↓`, `k`/`j`, `PgUp`/`PgDn`, `Home`/`End` | scroll the Recent requests list |
+| `q` / `Ctrl+C` | quit |
 
-## 数据来源与显示原则
+## Data Sources and Display Principles
 
-- HTTP：`/health`、`/props`、`/slots`、`/metrics`（1.2s 超时，直连，不走代理）。
-- 日志：增量读取 llama-server 日志，解析 task 速度与 release 记录；`print_timing` 行前缀按进程启动时间换算为 `分.秒.毫秒.微秒`。
-- 硬件：sysfs `/sys/class/drm/card*/device`（GPU、显存、温度、功耗、PCIe 链路）+ `/proc`（CPU、内存、磁盘、进程）。首次硬件采样没有 CPU/磁盘差分，显示 `--`；第二次轮询起显示速率（不在启动前预热）。
-- 缺失数据一律显示 `--` / `unavailable`，不伪造 0。PCIe 仅显示链路（如 `Gen4 x16`），吞吐不可得时为 `-- MB/s`。
-- 窗口宽度 `<70` 或高度 `<22` 自动切换为紧凑布局（迷你卡片 + 精简表格/底栏）；过窄时按优先级裁剪 Recent requests 列并为底栏保留退出提示。
+- HTTP: `/health`, `/props`, `/slots`, `/metrics` (1.2s timeout, direct connection, no proxy).
+- Log: incrementally tail the llama-server log and parse task speeds and release records; `print_timing` prefixes are converted from process start time into `minutes.seconds.milliseconds.microseconds`.
+- Hardware: sysfs `/sys/class/drm/card*/device` (GPU, VRAM, temperature, power, PCIe link) + `/proc` (CPU, memory, disk, process). The first hardware sample has no CPU/disk delta and shows `--`; rates appear from the second poll onward (no pre-warm before startup).
+- Missing data always shows `--` / `unavailable`; never fabricate 0. PCIe shows only the link (e.g. `Gen4 x16`), with `-- MB/s` when throughput is unavailable.
+- Window width `<70` or height `<22` switches to the compact layout (mini tiles + condensed table/footer); when very narrow, Recent requests columns are dropped by priority while the footer keeps the quit hint.
 
-## 测试
+## Tests
 
 ```bash
 go test ./...
@@ -62,4 +63,4 @@ gofmt -l .
 go vet ./...
 ```
 
-覆盖指标解析/速率、日志解析/截断/轮转/回填、硬件 sysfs/差分、状态推导（Reading/Generating/Queued/Idle/Error）/陈旧与断连/loading、布局宽高约束/紧凑/ASCII/主题/滚动/按键。
+Covers metrics parsing/rates, log parsing/truncation/rotation/backfill, hardware sysfs/deltas, state derivation (Reading/Generating/Queued/Idle/Error)/stale and disconnected/loading, layout width/height constraints/compact/ASCII/theme/scroll/keys.
