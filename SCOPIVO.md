@@ -1,4 +1,6 @@
-# llama.cpp 终端监视器方案（LLAMA_MONITOR）
+# Scopivo 设计方案（SCOPIVO）
+
+> 项目名已定为 **Scopivo**（命令 `scopivo`）；第一期实现 llama.cpp Overview，后续接入 Strata 等引擎。
 
 日期：2026-12-27（方案，待实现）
 目标：给 llama.cpp 后端（muse / minicpm5 等）一个与 `strata monitor` 界面/操作一致、信息完整的终端 TUI；
@@ -31,8 +33,8 @@
 ## 3. 目录与运行方式（拟）
 
 ```text
-/home/simba/sync/projects/llama-monitor/   # 本项目（独立目录 + 独立 git 仓库）
-  LLAMA_MONITOR.md          # 本方案
+/home/simba/sync/projects/scopivo/   # 本项目（独立目录 + 独立 git 仓库）
+  SCOPIVO.md          # 本方案
   go.mod / go.sum
   main.go                   # 入口、参数、--once/--json/TUI 启动
   collect.go                # 采样器：HTTP + 日志 + sysfs/proc → Snapshot
@@ -41,23 +43,23 @@
   ui.go                     # Bubble Tea Model / 视图渲染
   *_test.go                 # 单元测试
   README.md                 # 构建/使用说明（简短）
-  monitor-llama             # go build 产物（二进制）
+  scopivo             # go build 产物（二进制）
 
 /home/simba/sync/projects/qwen4/           # 只做接入（暂不改，等第一期完成）
-  monitor.sh                # muse/minicpm5 分支改为调用 llama-monitor 二进制
+  monitor.sh                # muse/minicpm5 分支改为调用 scopivo 二进制
 ```
 
-- 构建：在 `/home/simba/sync/projects/llama-monitor` 下执行
-  `go build -trimpath -ldflags="-s -w" -o monitor-llama .`
+- 构建：在 `/home/simba/sync/projects/scopivo` 下执行
+  `go build -trimpath -ldflags="-s -w" -o scopivo .`
 - 运行：
-  - `monitor-llama --url http://127.0.0.1:8081`（TUI，按 `q` 退出）
-  - `monitor-llama --url ... --once`（一次性人类可读快照）
-  - `monitor-llama --url ... --json`（一次性机器可读快照，供测试/其他工具）
+  - `scopivo --url http://127.0.0.1:8081`（TUI，按 `q` 退出）
+  - `scopivo --url ... --once`（一次性人类可读快照）
+  - `scopivo --url ... --json`（一次性机器可读快照，供测试/其他工具）
   - 可选：`--log PATH`（默认自动从 llama-server 的 `/proc/<pid>/fd/1` 找）、`--interval 1s`、`--theme dark|light`、`--glyphs unicode|ascii`、`--no-color`、`--version`
 - `monitor.sh` 只改 `muse|minicpm5` 分支（后续接入时）：
   ```bash
-  LLAMA_MONITOR_BIN="${LLAMA_MONITOR_BIN:-/home/simba/sync/projects/llama-monitor/monitor-llama}"
-  "$LLAMA_MONITOR_BIN" --url "http://127.0.0.1:${PORT}" & pid=$!
+  SCOPIVO_BIN="${SCOPIVO_BIN:-/home/simba/sync/projects/scopivo/scopivo}"
+  "$SCOPIVO_BIN" --url "http://127.0.0.1:${PORT}" & pid=$!
   ```
   仍沿用监视循环、后端变化杀旧起新、终端恢复逻辑；二进制不存在时给出构建提示并报错。
 - `mtop` 不卸载，保留作为临时回退；回滚只需恢复 `monitor.sh`。
@@ -255,25 +257,25 @@
 
 ## 7. 验证计划（实现阶段执行）
 
-1. `cd /home/simba/sync/projects/llama-monitor && go test ./...`：单元测试覆盖
+1. `cd /home/simba/sync/projects/scopivo && go test ./...`：单元测试覆盖
    - `/metrics` 解析、缺失字段
    - `/slots` 状态推断（Idle/Reading/Generating/Queued）、上下文/进度公式
    - 日志行解析、任务组装、完成明细派生、截断/轮转
    - 硬件 sysfs/proc 解析（固定夹具）
    - JSON 快照结构与无伪造 0
 2. 真实服务（当前 muse 在 8081）：
-   - `monitor-llama --url http://127.0.0.1:8081 --once` 与 `--json` 输出字段对比 `curl /props /slots /metrics` 实测值；
+   - `scopivo --url http://127.0.0.1:8081 --once` 与 `--json` 输出字段对比 `curl /props /slots /metrics` 实测值；
    - `go build` 产物检查（`-trimpath -ldflags="-s -w"`，`file` 静态/动态链接确认）。
 3. TUI 伪终端捕获（pty，80×24 与 120×36）：
    - 仅 Overview 截图检查：标题/标签行/分隔线、Model state 进度条、8 个 tiles + sparkline、3 条 bars、Recent requests 表格、底部按键；无乱码/截断/窗口溢出。
    - 按键：`Space` 冻结与恢复、`r` 刷新、`t` 主题、`?` 帮助、`q` 退出、`↑/↓` 滚动 recent 表；resize（宽→窄、矮屏）不崩。
-   - 与服务端 `monitor.sh` 联调：`muse` 分支派发到 `monitor-llama`，后端切到 loading/stopped 时旧进程退出且终端恢复；stub 测试不依赖真实后端。
+   - 与服务端 `monitor.sh` 联调：`muse` 分支派发到 `scopivo`，后端切到 loading/stopped 时旧进程退出且终端恢复；stub 测试不依赖真实后端。
 4. 脚本/配置验证：`bash -n monitor.sh`、`git diff --check`；备份/回滚文件核对。
 
 ## 8. 改动清单、备份与回滚（实现时）
 
-- 新增（独立项目 `/home/simba/sync/projects/llama-monitor/`）：Go 源码、go.mod/go.sum、测试、简短 README、`go build` 产物 `monitor-llama`。
-- 修改（qwen4 仓库，后续接入时）：`monitor.sh`（muse/minicpm5 分支改调 `llama-monitor/monitor-llama`；头部注释/依赖说明同步）；`DEPLOY.md` §4.20 当前配置速查、`README.md` 当前状态；`serve-muse.sh`/`serve-minicpm5.sh` 头注释里的 mtop 字样；`CHANGELOG.md` 顶部新增条目（记录前后值、备份、回滚、生效条件、验证）。
+- 新增（独立项目 `/home/simba/sync/projects/scopivo/`）：Go 源码、go.mod/go.sum、测试、简短 README、`go build` 产物 `scopivo`。
+- 修改（qwen4 仓库，后续接入时）：`monitor.sh`（muse/minicpm5 分支改调 `scopivo/scopivo`；头部注释/依赖说明同步）；`DEPLOY.md` §4.20 当前配置速查、`README.md` 当前状态；`serve-muse.sh`/`serve-minicpm5.sh` 头注释里的 mtop 字样；`CHANGELOG.md` 顶部新增条目（记录前后值、备份、回滚、生效条件、验证）。
 - 备份约定（qwen4 侧）：`/tmp/opencode/<file>.bak.before-llama-tui-20261227`（已对 `monitor.sh`、`CHANGELOG.md`、`DEPLOY.md`、`README.md`、`serve-muse.sh`、`serve-minicpm5.sh` 备份）。
 - 回滚：`cp` 对应备份；`monitor.sh` 恢复后即回到 `mtop`；独立项目目录可整体保留或删除。
 - 生效条件：下次启动 `./monitor.sh` 即用新脚本；`--metrics` 已是现有启动参数，无需重启后端/不影响当前会话。Strata 侧 `monitor.sh` 分支不动。

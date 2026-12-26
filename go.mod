@@ -1,4 +1,4 @@
-module llama-monitor
+module scopivo
 
 go 1.27.5
 

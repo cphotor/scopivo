@@ -1,13 +1,13 @@
-# llama-monitor
+# Scopivo
 
-llama.cpp 后端（muse / minicpm5 等）的终端监控 TUI，界面与 `strata monitor` 的 Overview 对齐。
-第一期只实现 Overview（视图 1）；方案与后续设计见 `LLAMA_MONITOR.md`。
+面向本地大模型推理后端的终端监控 TUI：第一期接入 llama.cpp（muse / minicpm5 等），后续接入 Strata 等引擎；界面与 `strata monitor` 的 Overview 对齐。
+第一期只实现 Overview（视图 1）；方案与后续设计见 `SCOPIVO.md`。
 
 ## 构建
 
 ```bash
-cd /home/simba/sync/projects/llama-monitor
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o monitor-llama .
+cd /home/simba/sync/projects/scopivo
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o scopivo .
 ```
 
 Go 1.27+；依赖 Bubble Tea v1.3.11、Lip Gloss v1.1.1。
@@ -15,10 +15,10 @@ Go 1.27+；依赖 Bubble Tea v1.3.11、Lip Gloss v1.1.1。
 ## 运行
 
 ```bash
-./monitor-llama --url http://127.0.0.1:8081
-./monitor-llama --url http://127.0.0.1:8081 --once   # 一次性纯文本快照
-./monitor-llama --url http://127.0.0.1:8081 --json   # 一次性 JSON 快照
-./monitor-llama --version
+./scopivo --url http://127.0.0.1:8081
+./scopivo --url http://127.0.0.1:8081 --once   # 一次性纯文本快照
+./scopivo --url http://127.0.0.1:8081 --json   # 一次性 JSON 快照
+./scopivo --version
 ```
 
 ### 参数

@@ -15,7 +15,7 @@ import (
 const version = "0.1.0"
 
 func main() {
-	fs := flag.NewFlagSet("monitor-llama", flag.ContinueOnError)
+	fs := flag.NewFlagSet("scopivo", flag.ContinueOnError)
 	urlFlag := fs.String("url", "http://127.0.0.1:8081", "llama.cpp server base URL")
 	logFlag := fs.String("log", "", "llama-server log path (default: auto-detect from process)")
 	interval := fs.Duration("interval", time.Second, "poll interval")
@@ -29,15 +29,15 @@ func main() {
 		os.Exit(2)
 	}
 	if *showVersion {
-		fmt.Println("monitor-llama " + version)
+		fmt.Println("scopivo " + version)
 		return
 	}
 	if *theme != "dark" && *theme != "light" {
-		fmt.Fprintf(os.Stderr, "monitor-llama: --theme must be dark or light\n")
+		fmt.Fprintf(os.Stderr, "scopivo: --theme must be dark or light\n")
 		os.Exit(2)
 	}
 	if *glyphs != "unicode" && *glyphs != "ascii" {
-		fmt.Fprintf(os.Stderr, "monitor-llama: --glyphs must be unicode or ascii\n")
+		fmt.Fprintf(os.Stderr, "scopivo: --glyphs must be unicode or ascii\n")
 		os.Exit(2)
 	}
 	if *interval <= 0 {
@@ -58,7 +58,7 @@ func main() {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
 			if err := enc.Encode(snap); err != nil {
-				fmt.Fprintf(os.Stderr, "monitor-llama: %v\n", err)
+				fmt.Fprintf(os.Stderr, "scopivo: %v\n", err)
 				os.Exit(1)
 			}
 			return
@@ -74,7 +74,7 @@ func main() {
 	model := newUIModel(collector, cfg, initial, *theme, *glyphs, !*noColor)
 	p := tea.NewProgram(model, tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "monitor-llama: %v\n", err)
+		fmt.Fprintf(os.Stderr, "scopivo: %v\n", err)
 		os.Exit(1)
 	}
 }
