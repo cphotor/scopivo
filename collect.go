@@ -18,6 +18,11 @@ type Source interface {
 	Poll(ctx context.Context) (Snapshot, error)
 }
 
+const (
+	engineLlama  = "llamacpp"
+	engineStrata = "strata"
+)
+
 type Config struct {
 	URL      string
 	LogPath  string
@@ -38,6 +43,17 @@ type Collector struct {
 	lastCmdline []string
 	lastSnap    *Snapshot
 	lastSuccess float64
+	engine      string
+	modelKey    string
+}
+
+type healthResponse struct {
+	Status     string   `json:"status"`
+	Loaded     *bool    `json:"loaded"`
+	Model      string   `json:"model"`
+	Service    string   `json:"service"`
+	Family     string   `json:"family"`
+	MaxContext *float64 `json:"max_context"`
 }
 
 type propsResponse struct {
@@ -70,6 +86,8 @@ type slotRaw struct {
 }
 
 type fetchResult struct {
+	engine         string
+	health         healthResponse
 	healthReach    bool
 	healthOK       bool
 	props          *propsResponse
@@ -78,6 +96,7 @@ type fetchResult struct {
 	slotsOK        bool
 	metrics        Metrics
 	metricsPresent bool
+	strata         *strataMetricsRaw
 	err            error
 }
 
@@ -103,7 +122,25 @@ func NewCollector(cfg Config) *Collector {
 	}
 }
 
-func (c *Collector) Name() string { return "llamacpp" }
+func (c *Collector) Name() string {
+	if c.engine != "" {
+		return c.engine
+	}
+	return engineLlama
+}
+
+func detectEngine(health healthResponse, parsed bool, prev string) string {
+	if parsed && (health.Service == "strata" || health.Loaded != nil || health.Family != "" || health.MaxContext != nil || health.Model != "") {
+		return engineStrata
+	}
+	if parsed && health.Status == "ok" {
+		return engineLlama
+	}
+	if prev != "" {
+		return prev
+	}
+	return engineLlama
+}
 
 func portFromURL(raw string) int {
 	u, err := url.Parse(raw)
@@ -127,8 +164,44 @@ func portFromURL(raw string) int {
 	return n
 }
 
-func (c *Collector) prepareLog(now float64) {
+func (c *Collector) resetRuntime() {
+	c.metricsInt = MetricsInterval{}
+	c.history = map[string][]*float64{}
+	c.logw = nil
+	c.logPath = ""
+	c.seenPid = 0
+	c.procPid = 0
+	c.lastCmdline = nil
+	c.lastSnap = nil
+	c.lastSuccess = 0
+	c.modelKey = ""
+}
+
+func (c *Collector) prepareLog(now float64, engine string) {
 	port := portFromURL(c.cfg.URL)
+	if engine == engineStrata {
+		c.logw = nil
+		info, ok := findStrataProcess(port, "/proc")
+		desired := ""
+		if c.cfg.LogPath != "" {
+			desired = c.cfg.LogPath
+		} else if ok && info.LogPath != "" {
+			desired = info.LogPath
+		} else {
+			desired = fallbackLogPath("/tmp/opencode/strata-model.log", "/tmp/opencode/nemochonk-model.log")
+		}
+		c.logPath = desired
+		if ok {
+			c.seenPid = info.PID
+			c.procPid = info.PID
+			c.lastCmdline = append([]string(nil), info.Cmdline...)
+		} else {
+			c.procPid = 0
+			c.lastCmdline = nil
+		}
+		_ = now
+		return
+	}
 	info, ok := findLlamaProcess(port, "/proc")
 	desired := ""
 	if c.cfg.LogPath != "" {
@@ -191,6 +264,9 @@ func (c *Collector) fetch(ctx context.Context) fetchResult {
 	var healthBody []byte
 	var healthStatus int
 	var healthErr error
+	var metricsBody []byte
+	var metricsStatus int
+	var metricsErr error
 	wg.Add(4)
 	go func() {
 		defer wg.Done()
@@ -238,51 +314,57 @@ func (c *Collector) fetch(ctx context.Context) fetchResult {
 	}()
 	go func() {
 		defer wg.Done()
-		body, status, err := c.getBytes(ctx, "/metrics")
-		if err != nil {
-			res.metrics = Metrics{Available: false}
-			return
-		}
-		if status != http.StatusOK {
-			res.metrics = Metrics{Available: false}
-			return
-		}
-		res.metrics = parseMetricsText(string(body))
-		res.metricsPresent = res.metrics.Available
+		metricsBody, metricsStatus, metricsErr = c.getBytes(ctx, "/metrics")
 	}()
 	wg.Wait()
 
+	res.engine = c.engine
+	if res.engine == "" {
+		res.engine = engineLlama
+	}
 	if healthErr != nil {
 		res.healthReach = false
 		res.err = healthErr
 	} else {
 		res.healthReach = true
+		parsed := len(healthBody) > 0 && json.Unmarshal(healthBody, &res.health) == nil
+		res.engine = detectEngine(res.health, parsed, c.engine)
 		if healthStatus != http.StatusOK {
 			res.healthOK = false
 			if res.err == nil {
 				res.err = fmt.Errorf("/health HTTP %d", healthStatus)
 			}
+		} else if res.health.Status == "ok" &&
+			(res.engine != engineStrata || res.health.Loaded == nil || *res.health.Loaded) {
+			res.healthOK = true
 		} else {
-			var hr struct {
-				Status string `json:"status"`
-			}
-			if err := json.Unmarshal(healthBody, &hr); err == nil && hr.Status == "ok" {
-				res.healthOK = true
-			} else {
-				res.healthOK = false
-				if res.err == nil {
-					res.err = fmt.Errorf("/health not ok")
-				}
+			res.healthOK = false
+			if res.err == nil {
+				res.err = fmt.Errorf("/health not ok")
 			}
 		}
+	}
+	if metricsErr == nil && metricsStatus == http.StatusOK {
+		if res.engine == engineStrata {
+			raw, m, err := parseStrataMetrics(metricsBody)
+			if err == nil {
+				res.strata = raw
+				res.metrics = m
+				res.metricsPresent = m.Available
+			} else {
+				res.metrics = Metrics{Available: false}
+			}
+		} else {
+			res.metrics = parseMetricsText(string(metricsBody))
+			res.metricsPresent = res.metrics.Available
+		}
+	} else {
+		res.metrics = Metrics{Available: false}
 	}
 	if res.healthOK {
 		if res.propsErr != nil && res.err == nil {
 			res.err = res.propsErr
 		}
-	}
-	if res.slotsOK && res.err != nil && res.healthOK && res.propsErr != nil {
-		// keep the first meaningful error
 	}
 	return res
 }
@@ -575,20 +657,52 @@ func errorLive(live LiveState, phase string) LiveState {
 
 func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 	now := c.now()
-	c.prepareLog(now)
-	hw := c.hw.Sample(now, c.procPid)
 	res := c.fetch(ctx)
+	engine := res.engine
+	if engine == "" {
+		engine = engineLlama
+	}
+	if c.engine != engine {
+		c.resetRuntime()
+		c.engine = engine
+	}
+	probeModel := ""
+	if engine == engineStrata {
+		probeModel = res.health.Model
+		if probeModel == "" && res.props != nil {
+			probeModel = res.props.ModelAlias
+		}
+	} else if res.props != nil {
+		probeModel = res.props.ModelAlias
+	}
+	if probeModel != "" {
+		key := engine + "|" + probeModel
+		if c.modelKey != "" && c.modelKey != key {
+			c.resetRuntime()
+		}
+		c.modelKey = key
+	}
+	c.prepareLog(now, engine)
+	hw := c.hw.Sample(now, c.procPid)
 
 	var intervalDecode, intervalPrompt *float64
 	if res.metrics.Available {
 		intervalDecode, intervalPrompt = c.metricsInt.Observe(res.metrics, now)
 	}
-	recent := func() []RequestRecord {
-		if c.logw == nil {
-			return nil
+	var logRecent []RequestRecord
+	if engine != engineStrata && c.logw != nil {
+		logRecent = c.logw.Recent()
+	}
+	var sourceRecent []RequestRecord
+	if engine == engineStrata && res.strata != nil {
+		sourceRecent = strataRecent(res.strata)
+	}
+	recentFor := func() []RequestRecord {
+		if engine == engineStrata {
+			return sourceRecent
 		}
-		return c.logw.Recent()
-	}()
+		return logRecent
+	}
 	if hw.Process != nil {
 		hw.Process.LogPath = c.logPath
 	}
@@ -598,7 +712,9 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 		if c.lastSnap != nil {
 			snap = *c.lastSnap
 			snap.Hardware = hw
-			snap.Recent = recent
+			if engine != engineStrata {
+				snap.Recent = logRecent
+			}
 			snap.LogPath = c.logPath
 			snap.ConnectionState = conn
 			if phase != "" {
@@ -616,10 +732,10 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 		} else {
 			snap = Snapshot{
 				SampledAt:       now,
-				Source:          "llamacpp",
+				Source:          engine,
 				URL:             c.cfg.URL,
 				ConnectionState: conn,
-				Recent:          recent,
+				Recent:          recentFor(),
 				LogPath:         c.logPath,
 				Hardware:        hw,
 				Live:            errorLive(LiveState{}, phase),
@@ -661,33 +777,44 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 	}
 
 	props := res.props
-	model := ModelInfo{
-		Alias:      props.ModelAlias,
-		Ftype:      props.ModelFtype,
-		Path:       props.ModelPath,
-		Build:      props.BuildInfo,
-		Loaded:     true,
-		Modalities: props.Modalities,
-		Params:     props.DefaultGenerationSettings.Params,
-		Args:       append([]string(nil), c.lastCmdline...),
-	}
-	if props.DefaultGenerationSettings.NCtx != nil {
-		model.NCtx = copyF(props.DefaultGenerationSettings.NCtx)
-	}
-	if model.NCtx == nil && len(res.slots) > 0 && res.slots[0].NCtx > 0 {
-		model.NCtx = fptr(float64(res.slots[0].NCtx))
-	}
-	if props.TotalSlots != nil {
-		model.TotalSlots = copyF(props.TotalSlots)
-	} else if len(res.slots) > 0 {
-		model.TotalSlots = fptr(float64(len(res.slots)))
+	var model ModelInfo
+	if engine == engineStrata {
+		model = strataModelInfo(props, res.health, res.strata, res.slots, c.lastCmdline)
+	} else {
+		model = ModelInfo{
+			Alias:      props.ModelAlias,
+			Ftype:      props.ModelFtype,
+			Path:       props.ModelPath,
+			Build:      props.BuildInfo,
+			Loaded:     true,
+			Modalities: props.Modalities,
+			Params:     props.DefaultGenerationSettings.Params,
+			Args:       append([]string(nil), c.lastCmdline...),
+		}
+		if props.DefaultGenerationSettings.NCtx != nil {
+			model.NCtx = copyF(props.DefaultGenerationSettings.NCtx)
+		}
+		if model.NCtx == nil && len(res.slots) > 0 && res.slots[0].NCtx > 0 {
+			model.NCtx = fptr(float64(res.slots[0].NCtx))
+		}
+		if props.TotalSlots != nil {
+			model.TotalSlots = copyF(props.TotalSlots)
+		} else if len(res.slots) > 0 {
+			model.TotalSlots = fptr(float64(len(res.slots)))
+		}
 	}
 	slots := buildSlots(res.slots)
-	live := deriveLive(model, slots, res.metrics, c.logw, intervalDecode, intervalPrompt, recent)
+	recent := recentFor()
+	var live LiveState
+	if engine == engineStrata {
+		live = deriveStrataLive(model, res.strata, slots, recent)
+	} else {
+		live = deriveLive(model, slots, res.metrics, c.logw, intervalDecode, intervalPrompt, recent)
+	}
 
 	snap := Snapshot{
 		SampledAt:       now,
-		Source:          "llamacpp",
+		Source:          engine,
 		URL:             c.cfg.URL,
 		ConnectionState: "live",
 		Model:           model,

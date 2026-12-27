@@ -20,16 +20,19 @@ type Snapshot struct {
 }
 
 type ModelInfo struct {
-	Alias      string          `json:"alias"`
-	Ftype      string          `json:"ftype"`
-	Path       string          `json:"path"`
-	Build      string          `json:"build"`
-	NCtx       *float64        `json:"n_ctx"`
-	TotalSlots *float64        `json:"total_slots"`
-	Loaded     bool            `json:"loaded"`
-	Modalities map[string]bool `json:"modalities,omitempty"`
-	Params     map[string]any  `json:"params,omitempty"`
-	Args       []string        `json:"args,omitempty"`
+	Alias          string          `json:"alias"`
+	Ftype          string          `json:"ftype"`
+	Path           string          `json:"path"`
+	Build          string          `json:"build"`
+	NCtx           *float64        `json:"n_ctx"`
+	TotalSlots     *float64        `json:"total_slots"`
+	Loaded         bool            `json:"loaded"`
+	Modalities     map[string]bool `json:"modalities,omitempty"`
+	Params         map[string]any  `json:"params,omitempty"`
+	Args           []string        `json:"args,omitempty"`
+	Experts        *float64        `json:"experts,omitempty"`
+	ExpertSlots    *float64        `json:"expert_slots,omitempty"`
+	ExpertCacheMiB *float64        `json:"expert_cache_mib,omitempty"`
 }
 
 type LiveState struct {
@@ -72,7 +75,7 @@ type RequestRecord struct {
 	TaskID        int      `json:"task_id"`
 	Slot          int      `json:"slot"`
 	Time          float64  `json:"time"`
-	Status        string   `json:"status"` // Done | Stopped
+	Status        string   `json:"status"` // Done | Stopped | Error
 	PromptTokens  *float64 `json:"prompt_tokens,omitempty"`
 	ReusedTokens  *float64 `json:"reused_tokens,omitempty"`
 	OutputTokens  *float64 `json:"output_tokens,omitempty"`

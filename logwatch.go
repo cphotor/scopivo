@@ -482,6 +482,77 @@ func findLlamaProcess(port int, procRoot string) (procDetails, bool) {
 	return procDetails{}, false
 }
 
+func findStrataProcess(port int, procRoot string) (procDetails, bool) {
+	if procRoot == "" {
+		procRoot = "/proc"
+	}
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return procDetails{}, false
+	}
+	var pids []int
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(e.Name())
+		if err == nil {
+			pids = append(pids, pid)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(pids)))
+	for _, pid := range pids {
+		cmdlineBytes, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cmdline"))
+		if err != nil || len(cmdlineBytes) == 0 {
+			continue
+		}
+		parts := bytes.Split(bytes.TrimRight(cmdlineBytes, "\x00"), []byte{0})
+		args := make([]string, 0, len(parts))
+		for _, p := range parts {
+			args = append(args, string(p))
+		}
+		isServer := false
+		for _, a := range args {
+			norm := filepath.ToSlash(a)
+			if strings.HasSuffix(norm, "/serve/server.py") || norm == "serve/server.py" {
+				isServer = true
+				break
+			}
+		}
+		if !isServer {
+			continue
+		}
+		procPort := 8095
+		for i := 1; i < len(args); i++ {
+			a := args[i]
+			if a == "--port" && i+1 < len(args) {
+				if v, err := strconv.Atoi(args[i+1]); err == nil {
+					procPort = v
+				}
+				i++
+			} else if strings.HasPrefix(a, "--port=") {
+				if v, err := strconv.Atoi(strings.TrimPrefix(a, "--port=")); err == nil {
+					procPort = v
+				}
+			}
+		}
+		if port != 0 && procPort != port {
+			continue
+		}
+		info := procDetails{PID: pid, Cmdline: args, StartEpoch: procStartEpoch(pid, procRoot)}
+		if link, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(pid), "fd", "1")); err == nil {
+			link = strings.TrimSuffix(link, " (deleted)")
+			if filepath.IsAbs(link) && !strings.HasPrefix(link, "/dev/") && !strings.HasPrefix(link, "/proc/") {
+				if st, err := os.Stat(link); err == nil && st.Mode().IsRegular() {
+					info.LogPath = link
+				}
+			}
+		}
+		return info, true
+	}
+	return procDetails{}, false
+}
+
 func fallbackLogPath(paths ...string) string {
 	if len(paths) == 0 {
 		paths = []string{"/tmp/opencode/muse-model.log", "/tmp/opencode/minicpm5-model.log"}

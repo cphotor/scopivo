@@ -95,7 +95,12 @@ func renderLeftBars(p painter, width int, snap Snapshot, glyphs string, ascii bo
 		f := float64(busy) / *total
 		slotFrac = &f
 	}
-	add(padRight("Slot busy", 18), false, p.th.text, slotValue(snap, busy, total), true, slotFrac, p.th.accent)
+	if snap.Source == engineStrata {
+		expertVal, expertFrac := strataExpertValue(snap.Model, ascii)
+		add("Experts in VRAM   ", false, p.th.text, expertVal, true, expertFrac, p.th.accent)
+	} else {
+		add(padRight("Slot busy", 18), false, p.th.text, slotValue(snap, busy, total), true, slotFrac, p.th.accent)
+	}
 
 	ramFrac := ramFraction(snap.Hardware.Memory)
 	ramCol := p.th.accent
@@ -130,9 +135,14 @@ func renderCompactBars(p painter, width int, snap Snapshot, glyphs string, ascii
 	if ramFrac != nil && *ramFrac > 0.9 {
 		ramCol = p.th.red
 	}
+	third := spec{"Slot busy", slotValue(snap, busy, total), slotFrac, p.th.accent, false}
+	if snap.Source == engineStrata {
+		expertVal, expertFrac := strataExpertValue(snap.Model, ascii)
+		third = spec{"Experts", expertVal, expertFrac, p.th.accent, false}
+	}
 	specs := []spec{
 		{"Context fill", contextValue(live, false), contextFraction(live), p.th.accent, true},
-		{"Slot busy", slotValue(snap, busy, total), slotFrac, p.th.accent, false},
+		third,
 		{"System RAM", ramValue(snap.Hardware.Memory), ramFrac, ramCol, false},
 	}
 	var lines []string

@@ -77,7 +77,11 @@ func renderHeader(p painter, width int, snap Snapshot, opts renderOptions) strin
 	}
 	labelBase := strings.TrimSpace(snap.Model.Alias + " " + ctxTail)
 	connBase := snap.URL
-	prefix := "LLAMA.CPP  Overview   "
+	engineLabel := "LLAMA.CPP"
+	if snap.Source == engineStrata {
+		engineLabel = "STRATA"
+	}
+	prefix := engineLabel + "  Overview   "
 	mcol := markerColor(p.th, marker)
 	coreCol := p.th.dim
 	if state != "Idle" {
@@ -163,7 +167,7 @@ func renderHeader(p painter, width int, snap Snapshot, opts renderOptions) strin
 	if line, ok := assemble(prefix, "", "", rpMark, rsMark); ok {
 		return line
 	}
-	for _, pref := range []string{"LLAMA.CPP  Overview ", "LLAMA.CPP ", "LLAMA "} {
+	for _, pref := range []string{engineLabel + "  Overview ", engineLabel + " ", engineLabel} {
 		if line, ok := assemble(pref, "", "", rpShort, rsShort); ok {
 			return line
 		}

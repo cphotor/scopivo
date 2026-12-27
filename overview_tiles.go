@@ -67,15 +67,19 @@ func buildTiles(snap Snapshot, inner int, opts renderOptions) []tileData {
 
 	// VRAM
 	var vramUsed, vramTotal *float64
-	vramSub := "unavailable"
+	vramSubs := []string{"unavailable"}
 	if g != nil {
 		vramUsed, vramTotal = g.MemUsedGB, g.MemTotalGB
-		vramSub = "graphics memory"
+		vramSubs = []string{"graphics memory"}
+		if snap.Source == engineStrata && snap.Model.ExpertSlots != nil {
+			n := fmtComma(snap.Model.ExpertSlots, 0)
+			vramSubs = []string{n + " experts cached", n + " experts"}
+		}
 	}
 	vram := tileData{
 		title: "VRAM",
 		big:   fmtComma(vramUsed, 1) + " / " + fmtComma(vramTotal, 0) + " GB",
-		subs:  []string{vramSub},
+		subs:  vramSubs,
 		spark: sparkHistory(snap, "vram_used", 1, inner, opts.glyphs, fptr(0), vramTotal), sparkColor: p.th.accent,
 	}
 
