@@ -2,17 +2,17 @@
 
 > Project name is **Scopivo** (command `scopivo`); it implements the Overview for llama.cpp (muse / minicpm5, etc.) and Strata (qwen4 / nemochonk), with other engines/views planned next.
 
-Date: 2026-12-27 (design updated: Overview implemented for llama.cpp and Strata; `monitor.sh` runs scopivo for all backends)
+Date: 2026-12-27 (design updated: Overview implemented for llama.cpp and Strata; scopivo is run directly for all backends, `monitor.sh` retired)
 Goal: provide a complete, terminal TUI for local inference backends whose layout and operation match `strata monitor`;
 keep the Snapshot data layer shared so additional engines plug into the same UI without changing rendering.
 
-> **Scope note (confirmed by the user on 2026-12-27)**: the current scope **implements only Overview (view 1)**, completing its data collection, layout/colors, keys, and `monitor.sh` integration;
+> **Scope note (confirmed by the user on 2026-12-27)**: the current scope **implements only Overview (view 1)**, completing its data collection, layout/colors, keys, and direct execution for all backends;
 > Serving / Requests / Engine / Hardware / Logs (§4.3–§4.7) remain future design and are not implemented.
-> The Strata adapter (§6) now follows the same Snapshot contract and is auto-detected per poll; data structures and log parsing are prepared for future views, but the UI renders only Overview. `monitor.sh` no longer dispatches `strata monitor` or `mtop`; it always runs `scopivo`.
+> The Strata adapter (§6) now follows the same Snapshot contract and is auto-detected per poll; data structures and log parsing are prepared for future views, but the UI renders only Overview. `strata monitor`, `mtop`, and the `qwen4/monitor.sh` wrapper are retired; users run `scopivo` directly.
 
 ## 1. Background and Problem
 
-- Currently `./monitor.sh` runs `mtop -llamacpp ...` (`~/.local/bin/mtop` v1.9.0) for `muse` / `minicpm5`.
+- Previously `./monitor.sh` ran `mtop -llamacpp ...` (`~/.local/bin/mtop` v1.9.0) for `muse` / `minicpm5`; `monitor.sh` has since been retired in favor of running `scopivo` directly.
 - `mtop` actually shows only: GPU utilization / VRAM / temperature / power, model list, `TOK/S`, and REQUESTS.
   - OpenCode connects directly to `127.0.0.1:8081` instead of mtop's 4321 proxy, so REQUESTS is always empty.
   - System memory / CPU / disk, llama.cpp slots / context / cache reuse, metric details, per-request log timings, and server process status are not visible.
@@ -47,8 +47,7 @@ keep the Snapshot data layer shared so additional engines plug into the same UI 
   *_test.go                 # unit tests
   scopivo                   # go build output (binary)
 
-/home/simba/sync/projects/qwen4/           # integration: monitor.sh runs scopivo for all backends
-  monitor.sh                # watch loop calls scopivo --url for strata / muse / minicpm5 / nemochonk
+/home/simba/sync/projects/qwen4/           # backend scripts; monitor directly via scopivo (monitor.sh retired)
 ```
 
 - Build: run from `/home/simba/sync/projects/scopivo`
@@ -58,12 +57,8 @@ keep the Snapshot data layer shared so additional engines plug into the same UI 
   - `scopivo --url ... --once` (one-shot human-readable snapshot)
   - `scopivo --url ... --json` (one-shot machine-readable snapshot for tests/tools)
   - Optional: `--log PATH` (defaults to auto-detecting from llama-server's `/proc/<pid>/fd/1`; Strata reads `/metrics`), `--interval 1s`, `--theme dark|light`, `--glyphs unicode|ascii`, `--no-color`, `--version`
-- `monitor.sh` uses one `scopivo` branch for every backend (no `--source` flag needed; engine/model auto-detection handles switching):
-  ```bash
-  scopivo --url "http://127.0.0.1:${PORT}" & pid=$!
-  ```
-  The existing watch loop keeps terminal restoration (`ui_active`, `stop_monitor`) and prints loading/stopped messages; if the binary is missing, it prints a build hint and fails.
-- `mtop` is no longer required by `monitor.sh`; rollback only requires restoring `monitor.sh` (and optionally the previous scopivo binary).
+- Run `scopivo --url http://127.0.0.1:8081` directly for every backend (no `--source` flag needed; engine/model auto-detection handles switching). While a backend is stopped or loading, the TUI stays up and shows `[DISCONNECTED]` / `[LOADING]`, then switches automatically when the next backend becomes live. No external watch loop is required.
+- `monitor.sh`, `strata monitor`, and `mtop` are no longer required; rollback only requires restoring an older script/binary if desired.
 
 ## 4. UI Design (Aligned with Strata monitor)
 
@@ -257,7 +252,7 @@ Top to bottom:
       Poll(ctx context.Context) (Snapshot, error)
   }
   ```
-- Implemented adapters: llama.cpp (log + `/metrics` text) and Strata (`strata.go` maps `/metrics` JSON into the same Snapshot and shared `llamacpp:*` counter names). `Collector` auto-detects the engine per poll from `/health`, hot-switches state on engine/model changes, and never needs `--source` or per-backend `monitor.sh` branches.
+- Implemented adapters: llama.cpp (log + `/metrics` text) and Strata (`strata.go` maps `/metrics` JSON into the same Snapshot and shared `llamacpp:*` counter names). `Collector` auto-detects the engine per poll from `/health`, hot-switches state on engine/model changes, and never needs `--source` flags or per-backend watch scripts.
 - Future engines can add another adapter mapping their telemetry into the same Snapshot; the UI/keys/views are reused. No `source` selector is required while detection can be inferred from `/health`.
 
 ## 7. Verification Plan (Executed During Implementation)
@@ -276,22 +271,22 @@ Top to bottom:
 3. TUI pseudo-terminal capture (pty, 80x24 and 120x36):
    - Overview-only screenshot checks: title/tab row/divider, Model state progress bar, 8 tiles + sparklines, 3 bars, Recent requests table, bottom keys; no garbling/truncation/overflow.
    - Keys: `Space` freeze/resume, `r` refresh, `t` theme, `?` help, `q` quit, `↑/↓` scroll recent table; resize (wide -> narrow, short) does not crash.
-   - Integration with server `monitor.sh`: all backends dispatch to `scopivo`; old process exits and terminal is restored when the backend switches to loading/stopped; stub pty test passes.
-4. Script/config verification: `go test ./...`, `gofmt -l .`, `go vet ./...`, `go build`, `bash -n monitor.sh`, `git diff --check`; backup/rollback files present.
+   - Direct execution: `scopivo` stays running through loading/disconnected and hot-switches engine/model; `model-switch.sh` changes never require restarting the TUI.
+4. Script/config verification: `go test ./...`, `gofmt -l .`, `go vet ./...`, `go build`, `git diff --check`; backup/rollback files present.
 
 ## 8. Change List, Backups, and Rollback
 
 - Standalone project `/home/simba/sync/projects/scopivo/`: Go sources (`collect.go`, `strata.go`, `logwatch.go`, `types.go`, `overview_*.go`, `main.go`), tests (`strata_test.go`, `collect_test.go`, `ui_test.go`, `hardware_test.go`), `README.md`, `SCOPIVO.md`, `go build` output `scopivo`.
-- qwen4 repo: `monitor.sh` unified to one `scopivo` branch for `strata`/`nemochonk`/`muse`/`minicpm5` (retains loading/stopped messages and `ui_active`/`stop_monitor` terminal restore); `README.md` current status and `DEPLOY.md` §4.20 monitor/rollback rows synced; `serve-muse.sh`/`serve-minicpm5.sh` comment mentions `scopivo`; new top entry in `CHANGELOG.md` records previous/new values, backup, rollback, activation conditions, and verification.
-- Backups (2026-12-27, before this change): `/tmp/opencode/before-strata-monitor-20261227/{qwen4/{monitor.sh,CHANGELOG.md,DEPLOY.md,README.md,serve-muse.sh,serve-minicpm5.sh},scopivo/{README.md,SCOPIVO.md}}`. Earlier Phase 1 backups remain under `/tmp/opencode/*.bak.before-llama-tui-20261227`.
-- Rollback: copy the matching backup back; restoring `monitor.sh` returns to the previous multi-monitor dispatch, and the standalone project directory can be kept or removed entirely. Rebuild `scopivo` after reverting Go sources.
-- Activation: the next `./monitor.sh` launch uses the new script; scopivo auto-detects the running engine/model, so no backend restart is required and current sessions are unaffected.
+- qwen4 repo: `monitor.sh` deleted (retired in favor of running `scopivo` directly); `README.md` current status and `DEPLOY.md` §4.20 monitor/rollback rows synced; `serve-muse.sh`/`serve-minicpm5.sh` comment mentions `scopivo`; `CHANGELOG.md` records previous/new values, backup, rollback, activation conditions, and verification.
+- Backups (2026-12-27, before dropping `monitor.sh`): `/tmp/opencode/before-drop-monitor-sh-20261227/{qwen4/{monitor.sh,CHANGELOG.md,DEPLOY.md,README.md,serve-muse.sh,serve-minicpm5.sh},scopivo/{README.md,SCOPIVO.md}}`. Earlier change backups remain under `/tmp/opencode/before-strata-monitor-20261227/`; Phase 1 backups under `/tmp/opencode/*.bak.before-llama-tui-20261227`.
+- Rollback: copy the matching backup back; restoring `monitor.sh` returns to the wrapper script, and the standalone project directory can be kept or removed entirely. Rebuild `scopivo` after reverting Go sources.
+- Activation: run `scopivo --url http://127.0.0.1:8081` directly; scopivo auto-detects the running engine/model, so no backend restart is required and current sessions are unaffected.
 
 ## 9. Milestones
 
 1. Design document (this file)
 2. Go module initialization + data collection (HTTP/log/hardware needed by Overview) + `--once/--json` + unit tests
 3. Bubble Tea **Overview single view** + keys/theme/scroll + pty screenshot verification
-4. Integrate `monitor.sh`, unify all backends on `scopivo`, sync docs/CHANGELOG (done 2026-12-27)
+4. Unify all backends on direct `scopivo` (retire `monitor.sh`), sync docs/CHANGELOG (done 2026-12-27)
 5. Strata adapter (HTTP `/metrics` JSON, `/props`, `/slots`, auto-detect/hot switch) into the same Overview (done 2026-12-27; live verification pending because no Strata backend was running)
 6. Later: the other five views (Serving / Requests / Engine / Hardware / Logs); additional engines plug into the same Snapshot contract
