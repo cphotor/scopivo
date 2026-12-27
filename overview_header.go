@@ -78,8 +78,11 @@ func renderHeader(p painter, width int, snap Snapshot, opts renderOptions) strin
 	labelBase := strings.TrimSpace(snap.Model.Alias + " " + ctxTail)
 	connBase := snap.URL
 	engineLabel := "LLAMA.CPP"
-	if snap.Source == engineStrata {
+	switch snap.Source {
+	case engineStrata:
 		engineLabel = "STRATA"
+	case engineBetelgeuse:
+		engineLabel = "BETELGEUSE"
 	}
 	prefix := engineLabel + "  Overview   "
 	mcol := markerColor(p.th, marker)

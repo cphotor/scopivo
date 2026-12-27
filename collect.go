@@ -19,8 +19,9 @@ type Source interface {
 }
 
 const (
-	engineLlama  = "llamacpp"
-	engineStrata = "strata"
+	engineLlama      = "llamacpp"
+	engineStrata     = "strata"
+	engineBetelgeuse = "betelgeuse"
 )
 
 type Config struct {
@@ -97,6 +98,7 @@ type fetchResult struct {
 	metrics        Metrics
 	metricsPresent bool
 	strata         *strataMetricsRaw
+	betel          *betelTelemetryRaw
 	err            error
 }
 
@@ -264,10 +266,10 @@ func (c *Collector) fetch(ctx context.Context) fetchResult {
 	var healthBody []byte
 	var healthStatus int
 	var healthErr error
-	var metricsBody []byte
-	var metricsStatus int
-	var metricsErr error
-	wg.Add(4)
+	var telemetryBody []byte
+	var telemetryStatus int
+	var telemetryErr error
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		healthBody, healthStatus, healthErr = c.getBytes(ctx, "/health")
@@ -292,29 +294,7 @@ func (c *Collector) fetch(ctx context.Context) fetchResult {
 	}()
 	go func() {
 		defer wg.Done()
-		body, status, err := c.getBytes(ctx, "/slots")
-		if err != nil {
-			res.slotsOK = false
-			res.err = err
-			return
-		}
-		if status != http.StatusOK {
-			res.slotsOK = false
-			res.err = fmt.Errorf("/slots HTTP %d", status)
-			return
-		}
-		var slots []slotRaw
-		if err := json.Unmarshal(body, &slots); err != nil {
-			res.slotsOK = false
-			res.err = fmt.Errorf("/slots: %w", err)
-			return
-		}
-		res.slots = slots
-		res.slotsOK = true
-	}()
-	go func() {
-		defer wg.Done()
-		metricsBody, metricsStatus, metricsErr = c.getBytes(ctx, "/metrics")
+		telemetryBody, telemetryStatus, telemetryErr = c.getBytes(ctx, "/betelgeuse/telemetry")
 	}()
 	wg.Wait()
 
@@ -344,24 +324,69 @@ func (c *Collector) fetch(ctx context.Context) fetchResult {
 			}
 		}
 	}
-	if metricsErr == nil && metricsStatus == http.StatusOK {
-		if res.engine == engineStrata {
-			raw, m, err := parseStrataMetrics(metricsBody)
-			if err == nil {
-				res.strata = raw
-				res.metrics = m
-				res.metricsPresent = m.Available
+	if res.engine != engineStrata && telemetryErr == nil && telemetryStatus == http.StatusOK {
+		if raw, ok := parseBetelTelemetry(telemetryBody); ok {
+			res.betel = raw
+			res.engine = engineBetelgeuse
+		}
+	}
+	if res.betel != nil {
+		// /slots and /metrics block on the direct engine task queue while it
+		// is generating; telemetry carries the same live state instead.
+		res.slotsOK = true
+		res.metrics = betelMetrics(res.betel)
+		res.metricsPresent = res.metrics.Available
+	} else {
+		var metricsBody []byte
+		var metricsStatus int
+		var metricsErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			body, status, err := c.getBytes(ctx, "/slots")
+			if err != nil {
+				res.slotsOK = false
+				res.err = err
+				return
+			}
+			if status != http.StatusOK {
+				res.slotsOK = false
+				res.err = fmt.Errorf("/slots HTTP %d", status)
+				return
+			}
+			var slots []slotRaw
+			if err := json.Unmarshal(body, &slots); err != nil {
+				res.slotsOK = false
+				res.err = fmt.Errorf("/slots: %w", err)
+				return
+			}
+			res.slots = slots
+			res.slotsOK = true
+		}()
+		go func() {
+			defer wg.Done()
+			metricsBody, metricsStatus, metricsErr = c.getBytes(ctx, "/metrics")
+		}()
+		wg.Wait()
+		if metricsErr == nil && metricsStatus == http.StatusOK {
+			if res.engine == engineStrata {
+				raw, m, err := parseStrataMetrics(metricsBody)
+				if err == nil {
+					res.strata = raw
+					res.metrics = m
+					res.metricsPresent = m.Available
+				} else {
+					res.metrics = Metrics{Available: false}
+				}
 			} else {
-				res.metrics = Metrics{Available: false}
+				res.metrics = parseMetricsText(string(metricsBody))
+				res.metricsPresent = res.metrics.Available
 			}
 		} else {
-			res.metrics = parseMetricsText(string(metricsBody))
-			res.metricsPresent = res.metrics.Available
+			res.metrics = Metrics{Available: false}
 		}
-	} else {
-		res.metrics = Metrics{Available: false}
 	}
-	if res.healthOK {
+	if res.healthOK && res.betel == nil {
 		if res.propsErr != nil && res.err == nil {
 			res.err = res.propsErr
 		}
@@ -674,6 +699,11 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 		}
 	} else if res.props != nil {
 		probeModel = res.props.ModelAlias
+		if probeModel == "" && res.betel != nil {
+			probeModel = res.betel.Model.Name
+		}
+	} else if res.betel != nil {
+		probeModel = res.betel.Model.Name
 	}
 	if probeModel != "" {
 		key := engine + "|" + probeModel
@@ -769,7 +799,7 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 	if !res.healthOK {
 		return failSnapshot("Loading model", "loading"), nil
 	}
-	if res.props == nil || !res.slotsOK {
+	if res.betel == nil && (res.props == nil || !res.slotsOK) {
 		if c.lastSnap != nil && c.lastSuccess > 0 && now-c.lastSuccess < 5 {
 			return failSnapshot("", "stale"), nil
 		}
@@ -780,6 +810,8 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 	var model ModelInfo
 	if engine == engineStrata {
 		model = strataModelInfo(props, res.health, res.strata, res.slots, c.lastCmdline)
+	} else if res.betel != nil {
+		model = betelModelInfo(props, res.betel, c.lastCmdline)
 	} else {
 		model = ModelInfo{
 			Alias:      props.ModelAlias,
@@ -806,9 +838,14 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 	slots := buildSlots(res.slots)
 	recent := recentFor()
 	var live LiveState
-	if engine == engineStrata {
+	switch {
+	case engine == engineStrata:
 		live = deriveStrataLive(model, res.strata, slots, recent)
-	} else {
+	case res.betel != nil:
+		slots = res.betel.buildSlots()
+		recent = res.betel.recentRequests()
+		live = deriveBetelLive(model, res.betel, slots, recent)
+	default:
 		live = deriveLive(model, slots, res.metrics, c.logw, intervalDecode, intervalPrompt, recent)
 	}
 

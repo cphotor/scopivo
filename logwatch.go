@@ -448,7 +448,8 @@ func findLlamaProcess(port int, procRoot string) (procDetails, bool) {
 			continue
 		}
 		base := filepath.Base(args[0])
-		if base != "llama-server" && !strings.HasPrefix(base, "llama-server") {
+		if base != "llama-server" && !strings.HasPrefix(base, "llama-server") &&
+			base != "bel-server" && !strings.HasPrefix(base, "bel-server") {
 			continue
 		}
 		procPort := 8080

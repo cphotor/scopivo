@@ -17,15 +17,17 @@ type staticHW struct{ hw Hardware }
 func (s staticHW) Sample(now float64, pid int) Hardware { return s.hw }
 
 type fakeServer struct {
-	mu            sync.Mutex
-	healthStatus  int
-	healthBody    string
-	propsStatus   int
-	propsBody     string
-	slotsStatus   int
-	slotsBody     string
-	metricsStatus int
-	metricsBody   string
+	mu              sync.Mutex
+	healthStatus    int
+	healthBody      string
+	propsStatus     int
+	propsBody       string
+	slotsStatus     int
+	slotsBody       string
+	metricsStatus   int
+	metricsBody     string
+	telemetryStatus int
+	telemetryBody   string
 }
 
 func newFakeServer() *fakeServer {
@@ -61,6 +63,16 @@ func (f *fakeServer) setProps(body string) {
 	defer f.mu.Unlock()
 	f.propsBody = body
 }
+func (f *fakeServer) setTelemetry(body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.telemetryStatus, f.telemetryBody = 200, body
+}
+func (f *fakeServer) clearTelemetry() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.telemetryStatus, f.telemetryBody = 0, ""
+}
 
 func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
@@ -78,6 +90,12 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		resp(f.slotsStatus, f.slotsBody)
 	case "/metrics":
 		resp(f.metricsStatus, f.metricsBody)
+	case "/betelgeuse/telemetry":
+		if f.telemetryStatus == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		resp(f.telemetryStatus, f.telemetryBody)
 	default:
 		http.NotFound(w, r)
 	}

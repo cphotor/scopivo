@@ -1,14 +1,14 @@
 # Scopivo Design (SCOPIVO)
 
-> Project name is **Scopivo** (command `scopivo`); it implements the Overview for llama.cpp (muse / minicpm5, etc.) and Strata (qwen4 / nemochonk), with other engines/views planned next.
+> Project name is **Scopivo** (command `scopivo`); it implements the Overview for llama.cpp (muse / minicpm5, etc.), BetelgeuseRDNA2 (`bel-server`), and Strata (qwen4 / nemochonk), with other engines/views planned next.
 
-Date: 2026-12-27 (design updated: Overview implemented for llama.cpp and Strata; scopivo is run directly for all backends, `monitor.sh` retired)
+Date: 2026-12-28 (design updated: Overview implemented for llama.cpp, BetelgeuseRDNA2, and Strata; scopivo is run directly for all backends, `monitor.sh` retired)
 Goal: provide a complete, terminal TUI for local inference backends whose layout and operation match `strata monitor`;
 keep the Snapshot data layer shared so additional engines plug into the same UI without changing rendering.
 
 > **Scope note (confirmed by the user on 2026-12-27)**: the current scope **implements only Overview (view 1)**, completing its data collection, layout/colors, keys, and direct execution for all backends;
 > Serving / Requests / Engine / Hardware / Logs (§4.3–§4.7) remain future design and are not implemented.
-> The Strata adapter (§6) now follows the same Snapshot contract and is auto-detected per poll; data structures and log parsing are prepared for future views, but the UI renders only Overview. `strata monitor`, `mtop`, and the `qwen4/monitor.sh` wrapper are retired; users run `scopivo` directly.
+> The Strata and BetelgeuseRDNA2 adapters (§6) follow the same Snapshot contract and are auto-detected per poll; data structures and log parsing are prepared for future views, but the UI renders only Overview. `strata monitor`, `mtop`, and the `qwen4/monitor.sh` wrapper are retired; users run `scopivo` directly.
 
 ## 1. Background and Problem
 
@@ -41,7 +41,8 @@ keep the Snapshot data layer shared so additional engines plug into the same UI 
   main.go                   # entry point, flags, --once/--json/TUI startup
   collect.go                # sampler: HTTP + log + sysfs/proc -> Snapshot; engine auto-detection
   strata.go                 # Strata /metrics JSON mapping + live/request derivation
-  logwatch.go               # incremental llama-server log parsing; llama/Strata process discovery
+  betel.go                  # BetelgeuseRDNA2 /betelgeuse/telemetry mapping + live/request derivation
+  logwatch.go               # incremental llama-server log parsing; llama/bel-server/Strata process discovery
   hardware.go               # GPU/CPU/RAM/disk/process
   ui.go                     # Bubble Tea Model / view rendering
   *_test.go                 # unit tests
@@ -56,7 +57,7 @@ keep the Snapshot data layer shared so additional engines plug into the same UI 
   - `scopivo --url http://127.0.0.1:8081` (TUI; press `q` to quit)
   - `scopivo --url ... --once` (one-shot human-readable snapshot)
   - `scopivo --url ... --json` (one-shot machine-readable snapshot for tests/tools)
-  - Optional: `--log PATH` (defaults to auto-detecting from llama-server's `/proc/<pid>/fd/1`; Strata reads `/metrics`), `--interval 1s`, `--theme dark|light`, `--glyphs unicode|ascii`, `--no-color`, `--version`
+  - Optional: `--log PATH` (defaults to auto-detecting from llama-server / bel-server's `/proc/<pid>/fd/1`; Strata reads `/metrics`), `--interval 1s`, `--theme dark|light`, `--glyphs unicode|ascii`, `--no-color`, `--version`
 - Run `scopivo --url http://127.0.0.1:8081` directly for every backend (no `--source` flag needed; engine/model auto-detection handles switching). While a backend is stopped or loading, the TUI stays up and shows `[DISCONNECTED]` / `[LOADING]`, then switches automatically when the next backend becomes live. No external watch loop is required.
 - `monitor.sh`, `strata monitor`, and `mtop` are no longer required; rollback only requires restoring an older script/binary if desired.
 
@@ -65,7 +66,7 @@ keep the Snapshot data layer shared so additional engines plug into the same UI 
 ### 4.1 Shared Frame
 
 - Alternate-screen TUI; `q`/`Ctrl+C` quits; on signal/exit perform the equivalent of `endwin` (Bubble Tea restores the altscreen automatically).
-- Top title bar: `LLAMA.CPP  <View>` or `STRATA  <View>` (auto-detected engine) + connection URL (`http://127.0.0.1:8081`) + status marker
+- Top title bar: `LLAMA.CPP  <View>`, `BETELGEUSE  <View>`, or `STRATA  <View>` (auto-detected engine) + connection URL (`http://127.0.0.1:8081`) + status marker
   - `[LIVE]` / `[STALE]` / `[DISCONNECTED]` / `[FROZEN]` / `[NO METRICS]` (when `/metrics` is unavailable) / `[LOADING]` (`/health` not ok).
 - Tab row:
   - **This phase renders Overview only**: the tab row shows just `[1 Overview]` (keep the tab row's style and position; do not add empty shells for views 2–6).
@@ -182,7 +183,7 @@ Top to bottom:
 
 ### 5.1 HTTP (`--url`, default `http://127.0.0.1:8081`, direct, no proxy)
 
-- `GET /health`: llama.cpp returns `{"status":"ok"}` only; Strata returns `status`, `loaded`, `model`, `service:"strata"`, `family`, `max_context`. Presence of `service:"strata"` / `loaded` / `model` detects Strata; `loaded:false` maps to connection `loading`. Engine changes reset runtime state (log watcher, watched PID, history, interval rates, last snapshot) automatically, and model alias changes do the same inside one engine.
+- `GET /health`: llama.cpp returns `{"status":"ok"}` only; Strata returns `status`, `loaded`, `model`, `service:"strata"`, `family`, `max_context`. Presence of `service:"strata"` / `loaded` / `model` detects Strata; `loaded:false` maps to connection `loading`. When `/health` is plain `status:"ok"`, a valid `/betelgeuse/telemetry` response detects BetelgeuseRDNA2; otherwise the engine stays llama.cpp. Engine changes reset runtime state (log watcher, watched PID, history, interval rates, last snapshot) automatically, and model alias changes do the same inside one engine.
 - `GET /props`: model alias, ftype, path, build_info, total_slots, modalities, `default_generation_settings { n_ctx, params }`, chat_template_caps (Strata adds `models_autoload`, `is_sleeping`; `/props` returns 503 while the engine is not loaded).
 - `GET /slots`: llama.cpp array of slots; key fields:
   `id`, `is_processing`, `id_task`, `n_ctx`, `n_prompt_tokens`, `n_prompt_tokens_processed`, `n_prompt_tokens_cache`, `params`, `next_token[{has_next_token,n_remain,n_decoded}]`.
@@ -190,6 +191,7 @@ Top to bottom:
 - `GET /metrics`: without `Accept: text/plain`, Strata returns JSON (`engine`, `live`, `requests`, `totals`, `hardware`, `history`, `time`); scopivo maps `totals`/`live` into the same `llamacpp:*` counter names as Strata's `prometheus()` (`prompt_tokens_total = prompt_tokens - reused`, cached = `reused`, etc.) so rate/history code is shared. Its `live` fields drive state (`state` + `queued`), Reading progress (`prompt_read`/`prompt_total`), Generating progress (`generated`/`max_tokens`), context (`prompt_tokens + generated`, else last request), and speed (`tok_s` "now", `prefill_tok_s_mean` "reading the prompt", totals average "average of the run", else last request). `requests` drives Recent requests (`decode_tok_s`, or `output_tokens/(decode_ms/1000)` when output >= 2; status from `finish_reason`/`finish` and `error`).
 - `GET /metrics` for llama.cpp (serve scripts must pass `--metrics`; current `serve-muse.sh`/`serve-minicpm5.sh` already do):
   `llamacpp:*` counters/gauges; parse HELP/TYPE; do not depend on field order; show `--` for missing fields.
+- `GET /betelgeuse/telemetry` (BetelgeuseRDNA2 `bel-server`): when present, scopivo uses it instead of `/slots` and `/metrics`, because those task-queued endpoints block during direct-engine generation while telemetry answers immediately. It maps server phase (`prefill`/`decode`) to Reading/Generating, rolling prompt/decode speeds to the live Speed tile, context/progress from `context` and `glimmer`, and `recent_requests` to Recent requests; counters are mapped to the shared `llamacpp:*` names.
 - Request timeout around 1s; failures mark disconnected/stale and never block UI keys (collection runs in a goroutine; the UI only reads snapshots).
 
 ### 5.2 Slot/State Semantics
@@ -206,12 +208,13 @@ Top to bottom:
   - Reading: latest value from log `prompt processing ... / R tokens per second`
   - Idle: `/metrics` lifetime average decode speed
 - Keep raw values as fallback for all derived metrics; never present estimates as measurements; label the basis in the UI.
+- BetelgeuseRDNA2 overrides state, progress, context and speed from `/betelgeuse/telemetry`: `prefill` maps to Reading, `decode` to Generating, and idle/queued requests to Idle/Queued; progress comes from `glimmer.last_prefill_done` / `last_prompt_tokens`; context from `context.active_tokens` (or the latest request when idle); speed uses rolling/instant prompt TPS while Reading, rolling/instant generation TPS while Generating, and the run average / last request while Idle. Recent requests come from `recent_requests`.
 - Strata overrides these formulas from `/metrics` JSON `live`/`totals` (mirroring `strata monitor`'s `overview.py`): state `Error` on engine error, else `Reading` / `Generating`, else `Queued` when `queued > 0`, else `Idle`; progress from `prompt_read`/`prompt_total` or `generated`/`max_tokens`; context from active `prompt_tokens + generated` or the latest request; speed follows the §5.1 live mapping. Strata slots are not required for live state.
 
 ### 5.3 Log Parsing (Per-Request + Live Speed)
 
 - Log path: from readlink of `/proc/<llama-server pid>/fd/1` (model-switch redirects `> "$log"`); on failure fall back to `/tmp/opencode/muse-model.log` / `/tmp/opencode/minicpm5-model.log` (chosen by `--backend` or existing file mtime); can also be set explicitly with `--log`.
-- Process discovery: scan `/proc/*/cmdline` for basename `llama-server` whose `--port <PORT>` matches; for Strata, scan for `.../serve/server.py` whose `--port` matches (default 8095). If not found, show only HTTP/hardware portions. Strata does not use the log watcher; its recent requests and live speeds come from `/metrics` JSON.
+- Process discovery: scan `/proc/*/cmdline` for basename `llama-server` or `bel-server` whose `--port <PORT>` matches; for Strata, scan for `.../serve/server.py` whose `--port` matches (default 8095). If not found, show only HTTP/hardware portions. Strata does not use the log watcher; its recent requests and live speeds come from `/metrics` JSON. BetelgeuseRDNA2 uses `/betelgeuse/telemetry` for live state and recent requests, while its `bel-server` log path/process is still discovered.
 - Incremental reads: track offset; on startup backfill at most the last ~512 KiB; reset when the log is truncated/replaced; parse by line (buffer partial lines).
 - Line format (observed live): time prefix `minutes.seconds.milliseconds.microseconds` (relative to process start), e.g. `10.15.867.473 I slot print_timing: id 0 | task 5028 | ...`; convert to wall-clock time using process start epoch (`/proc/<pid>/stat` starttime + `/proc/stat` btime).
 - Parsing rules:
@@ -242,7 +245,7 @@ Top to bottom:
 - Process: `/proc/<pid>/status` (VmRSS, Threads), `/proc/<pid>/smaps_rollup` (Pss), `/proc/<pid>/stat` (utime/stime delta), `/proc/<pid>/cmdline`
 - Default sampling period 1s; sparklines keep the last 60 points. The first sample has no delta values and shows `--`; CPU/disk/process rates start on the second tick.
 
-## 6. Multi-Engine Integration (Implemented for llama.cpp and Strata)
+## 6. Multi-Engine Integration (Implemented for llama.cpp, BetelgeuseRDNA2, and Strata)
 
 - The unified `Snapshot` data structure is consumed by the UI (model/state/slots/requests/rates/metrics/hardware/history/log); UI rendering never accesses HTTP, logs, or sysfs directly.
 - Collection-layer interface (simple Go interface):
@@ -252,7 +255,7 @@ Top to bottom:
       Poll(ctx context.Context) (Snapshot, error)
   }
   ```
-- Implemented adapters: llama.cpp (log + `/metrics` text) and Strata (`strata.go` maps `/metrics` JSON into the same Snapshot and shared `llamacpp:*` counter names). `Collector` auto-detects the engine per poll from `/health`, hot-switches state on engine/model changes, and never needs `--source` flags or per-backend watch scripts.
+- Implemented adapters: llama.cpp (log + `/metrics` text), BetelgeuseRDNA2 (`bel-server`, via `/betelgeuse/telemetry` mapped in `betel.go`), and Strata (`strata.go` maps `/metrics` JSON into the same Snapshot and shared `llamacpp:*` counter names). `Collector` auto-detects the engine per poll from `/health` plus optional telemetry, hot-switches state on engine/model changes, and never needs `--source` flags or per-backend watch scripts.
 - Future engines can add another adapter mapping their telemetry into the same Snapshot; the UI/keys/views are reused. No `source` selector is required while detection can be inferred from `/health`.
 
 ## 7. Verification Plan (Executed During Implementation)
@@ -262,11 +265,13 @@ Top to bottom:
    - `/slots` state inference (Idle/Reading/Generating/Queued), context/progress formulas
    - log line parsing, task assembly, completion-detail derivation, truncation/rotation
    - Strata live/request mapping (states, progress, speed notes, recent status/error, expert bar, loading)
+   - BetelgeuseRDNA2 telemetry mapping (prefill/decode/idle, speed, context/progress, recent requests) and `bel-server` discovery, plus engine label/switching
    - hardware sysfs/proc parsing (fixtures) and Strata process discovery
    - JSON snapshot structure and never-fabricate-0 behavior
    - engine/model auto-detection and hot switching with runtime-state reset
-2. Real service (muse live on 8081 during implementation; no live Strata backend was running):
-   - compare `scopivo --url http://127.0.0.1:8081 --once` and `--json` fields against `curl /props /slots /metrics` live values;
+2. Real service (muse / BetelgeuseRDNA2 live on 8081 during implementation; no live Strata backend was running):
+   - compare `scopivo --url http://127.0.0.1:8081 --once` and `--json` fields against `curl /props /betelgeuse/telemetry` live values (`/slots` and `/metrics` block during generation);
+   - llama.cpp behavior verified with fixtures and regression tests (source `llamacpp`, `LLAMA.CPP` title, log-derived requests/speeds);
    - Strata verified with fixtures matching Control 0.1.96 shapes (`/health`, `/props`, `/slots`, `/metrics` JSON) in unit tests; live Strata run was not possible without switching the shared backend.
 3. TUI pseudo-terminal capture (pty, 80x24 and 120x36):
    - Overview-only screenshot checks: title/tab row/divider, Model state progress bar, 8 tiles + sparklines, 3 bars, Recent requests table, bottom keys; no garbling/truncation/overflow.
@@ -276,7 +281,7 @@ Top to bottom:
 
 ## 8. Change List, Backups, and Rollback
 
-- Standalone project `/home/simba/sync/projects/scopivo/`: Go sources (`collect.go`, `strata.go`, `logwatch.go`, `types.go`, `overview_*.go`, `main.go`), tests (`strata_test.go`, `collect_test.go`, `ui_test.go`, `hardware_test.go`), `README.md`, `SCOPIVO.md`, `go build` output `scopivo`.
+- Standalone project `/home/simba/sync/projects/scopivo/`: Go sources (`collect.go`, `strata.go`, `betel.go`, `logwatch.go`, `types.go`, `overview_*.go`, `main.go`), tests (`strata_test.go`, `betel_test.go`, `collect_test.go`, `ui_test.go`, `hardware_test.go`), `README.md`, `SCOPIVO.md`, `go build` output `scopivo`.
 - qwen4 repo: `monitor.sh` deleted (retired in favor of running `scopivo` directly); `README.md` current status and `DEPLOY.md` §4.20 monitor/rollback rows synced; `serve-muse.sh`/`serve-minicpm5.sh` comment mentions `scopivo`; `CHANGELOG.md` records previous/new values, backup, rollback, activation conditions, and verification.
 - Backups (2026-12-27, before dropping `monitor.sh`): `/tmp/opencode/before-drop-monitor-sh-20261227/{qwen4/{monitor.sh,CHANGELOG.md,DEPLOY.md,README.md,serve-muse.sh,serve-minicpm5.sh},scopivo/{README.md,SCOPIVO.md}}`. Earlier change backups remain under `/tmp/opencode/before-strata-monitor-20261227/`; Phase 1 backups under `/tmp/opencode/*.bak.before-llama-tui-20261227`.
 - Rollback: copy the matching backup back; restoring `monitor.sh` returns to the wrapper script, and the standalone project directory can be kept or removed entirely. Rebuild `scopivo` after reverting Go sources.
@@ -289,4 +294,5 @@ Top to bottom:
 3. Bubble Tea **Overview single view** + keys/theme/scroll + pty screenshot verification
 4. Unify all backends on direct `scopivo` (retire `monitor.sh`), sync docs/CHANGELOG (done 2026-12-27)
 5. Strata adapter (HTTP `/metrics` JSON, `/props`, `/slots`, auto-detect/hot switch) into the same Overview (done 2026-12-27; live verification pending because no Strata backend was running)
-6. Later: the other five views (Serving / Requests / Engine / Hardware / Logs); additional engines plug into the same Snapshot contract
+6. BetelgeuseRDNA2 adapter (HTTP `/betelgeuse/telemetry`, `bel-server` process discovery, `BETELGEUSE` title, auto-detect/hot switch) into the same Overview (done 2026-12-28)
+7. Later: the other five views (Serving / Requests / Engine / Hardware / Logs); additional engines plug into the same Snapshot contract
