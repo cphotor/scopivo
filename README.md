@@ -59,6 +59,10 @@ Requires Go 1.27+; dependencies are Bubble Tea v1.3.11 and Lip Gloss v1.1.1.
 - Missing data always shows `--` / `unavailable`; never fabricate 0. PCIe shows only the link (e.g. `Gen4 x16`), with `-- MB/s` when throughput is unavailable.
 - Window width `<70` or height `<22` switches to the compact layout (mini tiles + condensed table/footer); when very narrow, Recent requests columns are dropped by priority while the footer keeps the quit hint.
 
+## License
+
+MIT — see [`LICENSE`](LICENSE).
+
 ## Tests
 
 ```bash
