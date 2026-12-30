@@ -26,7 +26,7 @@ chmod +x scopivo-linux-amd64
 ./scopivo-linux-amd64 --version
 ```
 
-The release tag must match the version in `main.go` (`v0.1.1` for `0.1.1`); the workflow rejects mismatched tags.
+The release tag must match the version in `main.go` (`v0.1.2` for `0.1.2`); the workflow rejects mismatched tags.
 
 ## Build
 
