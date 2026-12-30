@@ -71,7 +71,7 @@ func buildTiles(snap Snapshot, inner int, opts renderOptions) []tileData {
 	if g != nil {
 		vramUsed, vramTotal = g.MemUsedGB, g.MemTotalGB
 		vramSubs = []string{"graphics memory"}
-		if snap.Source == engineStrata && snap.Model.ExpertSlots != nil {
+		if usesExpertBar(snap) && snap.Model.ExpertSlots != nil {
 			n := fmtComma(snap.Model.ExpertSlots, 0)
 			vramSubs = []string{n + " experts cached", n + " experts"}
 		}

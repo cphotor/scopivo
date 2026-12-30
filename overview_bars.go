@@ -30,6 +30,13 @@ func slotStats(snap Snapshot) (busy int, total *float64) {
 	return busy, total
 }
 
+func usesExpertBar(snap Snapshot) bool {
+	if snap.Source == engineStrata {
+		return true
+	}
+	return snap.Source == enginePyroclast && snap.Model.ExpertSlots != nil
+}
+
 func ramFraction(m MemoryInfo) *float64 {
 	if m.UsedGB != nil && m.TotalGB != nil && *m.TotalGB > 0 {
 		f := *m.UsedGB / *m.TotalGB
@@ -95,7 +102,7 @@ func renderLeftBars(p painter, width int, snap Snapshot, glyphs string, ascii bo
 		f := float64(busy) / *total
 		slotFrac = &f
 	}
-	if snap.Source == engineStrata {
+	if usesExpertBar(snap) {
 		expertVal, expertFrac := strataExpertValue(snap.Model, ascii)
 		add("Experts in VRAM   ", false, p.th.text, expertVal, true, expertFrac, p.th.accent)
 	} else {
@@ -136,7 +143,7 @@ func renderCompactBars(p painter, width int, snap Snapshot, glyphs string, ascii
 		ramCol = p.th.red
 	}
 	third := spec{"Slot busy", slotValue(snap, busy, total), slotFrac, p.th.accent, false}
-	if snap.Source == engineStrata {
+	if usesExpertBar(snap) {
 		expertVal, expertFrac := strataExpertValue(snap.Model, ascii)
 		third = spec{"Experts", expertVal, expertFrac, p.th.accent, false}
 	}

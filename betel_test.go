@@ -190,7 +190,7 @@ func TestFindLlamaProcessMatchesBelServer(t *testing.T) {
 	logPath := filepath.Join(tmp, "betel.log")
 	mkfile(t, logPath, "")
 	mkfile(t, filepath.Join(proc, "stat"), "cpu  1 2 3 4\nbtime 1000\n")
-	bin := "/home/simba/BetelgeuseRDNA2/build-hip/bin/bel-server"
+	bin := "/mnt/data/llm/BetelgeuseRDNA2/build-hip/bin/bel-server"
 	cmd := []byte(bin + "\x00--host\x00127.0.0.1\x00--port\x008081\x00--metrics\x00")
 	mkfile(t, filepath.Join(proc, "682276", "cmdline"), string(cmd))
 	fields := make([]string, 22)

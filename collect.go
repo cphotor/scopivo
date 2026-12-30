@@ -22,6 +22,7 @@ const (
 	engineLlama      = "llamacpp"
 	engineStrata     = "strata"
 	engineBetelgeuse = "betelgeuse"
+	enginePyroclast  = "pyroclast"
 )
 
 type Config struct {
@@ -49,12 +50,17 @@ type Collector struct {
 }
 
 type healthResponse struct {
-	Status     string   `json:"status"`
-	Loaded     *bool    `json:"loaded"`
-	Model      string   `json:"model"`
-	Service    string   `json:"service"`
-	Family     string   `json:"family"`
-	MaxContext *float64 `json:"max_context"`
+	Status       string   `json:"status"`
+	Loaded       *bool    `json:"loaded"`
+	Model        string   `json:"model"`
+	Service      string   `json:"service"`
+	Family       string   `json:"family"`
+	MaxContext   *float64 `json:"max_context"`
+	Engine       string   `json:"engine"`
+	Version      string   `json:"version"`
+	MaxCtx       *float64 `json:"max_ctx"`
+	VramExperts  *float64 `json:"vram_experts"`
+	TotalExperts *float64 `json:"total_experts"`
 }
 
 type propsResponse struct {
@@ -99,6 +105,8 @@ type fetchResult struct {
 	metricsPresent bool
 	strata         *strataMetricsRaw
 	betel          *betelTelemetryRaw
+	pyroStats      *pyroclastStatsRaw
+	pyroStatus     *pyroclastStatusRaw
 	err            error
 }
 
@@ -132,6 +140,9 @@ func (c *Collector) Name() string {
 }
 
 func detectEngine(health healthResponse, parsed bool, prev string) string {
+	if parsed && health.Engine == "pyroclast" {
+		return enginePyroclast
+	}
 	if parsed && (health.Service == "strata" || health.Loaded != nil || health.Family != "" || health.MaxContext != nil || health.Model != "") {
 		return engineStrata
 	}
@@ -179,8 +190,33 @@ func (c *Collector) resetRuntime() {
 	c.modelKey = ""
 }
 
+func engineUsesSourceRecent(engine string) bool {
+	return engine == engineStrata || engine == enginePyroclast
+}
+
 func (c *Collector) prepareLog(now float64, engine string) {
 	port := portFromURL(c.cfg.URL)
+	if engine == enginePyroclast {
+		c.logw = nil
+		info, ok := findPyroclastProcess(port, "/proc")
+		desired := ""
+		if c.cfg.LogPath != "" {
+			desired = c.cfg.LogPath
+		} else if ok && info.LogPath != "" {
+			desired = info.LogPath
+		}
+		c.logPath = desired
+		if ok {
+			c.seenPid = info.PID
+			c.procPid = info.PID
+			c.lastCmdline = append([]string(nil), info.Cmdline...)
+		} else {
+			c.procPid = 0
+			c.lastCmdline = nil
+		}
+		_ = now
+		return
+	}
 	if engine == engineStrata {
 		c.logw = nil
 		info, ok := findStrataProcess(port, "/proc")
@@ -336,6 +372,68 @@ func (c *Collector) fetch(ctx context.Context) fetchResult {
 		res.slotsOK = true
 		res.metrics = betelMetrics(res.betel)
 		res.metricsPresent = res.metrics.Available
+	} else if res.engine == enginePyroclast {
+		var statsBody, statusBody, metricsBody []byte
+		var statsStatus, statusStatus, metricsStatus int
+		var statsErr, statusErr, metricsErr error
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			statsBody, statsStatus, statsErr = c.getBytes(ctx, "/stats")
+		}()
+		go func() {
+			defer wg.Done()
+			statusBody, statusStatus, statusErr = c.getBytes(ctx, "/status")
+		}()
+		go func() {
+			defer wg.Done()
+			metricsBody, metricsStatus, metricsErr = c.getBytes(ctx, "/metrics")
+		}()
+		wg.Wait()
+		if statsErr != nil {
+			if res.err == nil {
+				res.err = statsErr
+			}
+		} else if statsStatus != http.StatusOK {
+			if res.err == nil {
+				res.err = fmt.Errorf("/stats HTTP %d", statsStatus)
+			}
+		} else {
+			var raw pyroclastStatsRaw
+			if err := json.Unmarshal(statsBody, &raw); err != nil {
+				if res.err == nil {
+					res.err = fmt.Errorf("/stats: %w", err)
+				}
+			} else {
+				res.pyroStats = &raw
+			}
+		}
+		if statusErr != nil {
+			if res.err == nil {
+				res.err = statusErr
+			}
+		} else if statusStatus != http.StatusOK {
+			if res.err == nil {
+				res.err = fmt.Errorf("/status HTTP %d", statusStatus)
+			}
+		} else {
+			var raw pyroclastStatusRaw
+			if err := json.Unmarshal(statusBody, &raw); err != nil {
+				if res.err == nil {
+					res.err = fmt.Errorf("/status: %w", err)
+				}
+			} else {
+				res.pyroStatus = &raw
+			}
+		}
+		// Pyroclast has no GET /slots; /stats and /status are its live telemetry.
+		res.slotsOK = res.pyroStats != nil && res.pyroStatus != nil
+		if metricsErr == nil && metricsStatus == http.StatusOK {
+			res.metrics = parseMetricsText(string(metricsBody))
+			res.metricsPresent = res.metrics.Available
+		} else {
+			res.metrics = Metrics{Available: false}
+		}
 	} else {
 		var metricsBody []byte
 		var metricsStatus int
@@ -692,17 +790,29 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 		c.engine = engine
 	}
 	probeModel := ""
-	if engine == engineStrata {
+	switch {
+	case engine == engineStrata:
 		probeModel = res.health.Model
 		if probeModel == "" && res.props != nil {
 			probeModel = res.props.ModelAlias
 		}
-	} else if res.props != nil {
+	case engine == enginePyroclast:
+		probeModel = res.health.Model
+		if probeModel == "" && res.props != nil {
+			probeModel = res.props.ModelAlias
+			if probeModel == "" {
+				probeModel = res.props.ModelPath
+			}
+		}
+		if probeModel == "" && res.pyroStatus != nil {
+			probeModel = res.pyroStatus.Model
+		}
+	case res.props != nil:
 		probeModel = res.props.ModelAlias
 		if probeModel == "" && res.betel != nil {
 			probeModel = res.betel.Model.Name
 		}
-	} else if res.betel != nil {
+	case res.betel != nil:
 		probeModel = res.betel.Model.Name
 	}
 	if probeModel != "" {
@@ -720,15 +830,17 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 		intervalDecode, intervalPrompt = c.metricsInt.Observe(res.metrics, now)
 	}
 	var logRecent []RequestRecord
-	if engine != engineStrata && c.logw != nil {
+	if !engineUsesSourceRecent(engine) && c.logw != nil {
 		logRecent = c.logw.Recent()
 	}
 	var sourceRecent []RequestRecord
 	if engine == engineStrata && res.strata != nil {
 		sourceRecent = strataRecent(res.strata)
+	} else if engine == enginePyroclast && res.pyroStats != nil {
+		sourceRecent = pyroclastRecent(res.pyroStats)
 	}
 	recentFor := func() []RequestRecord {
-		if engine == engineStrata {
+		if engineUsesSourceRecent(engine) {
 			return sourceRecent
 		}
 		return logRecent
@@ -742,7 +854,7 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 		if c.lastSnap != nil {
 			snap = *c.lastSnap
 			snap.Hardware = hw
-			if engine != engineStrata {
+			if !engineUsesSourceRecent(engine) {
 				snap.Recent = logRecent
 			}
 			snap.LogPath = c.logPath
@@ -810,6 +922,8 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 	var model ModelInfo
 	if engine == engineStrata {
 		model = strataModelInfo(props, res.health, res.strata, res.slots, c.lastCmdline)
+	} else if engine == enginePyroclast {
+		model = pyroclastModelInfo(props, res.health, res.pyroStats, res.pyroStatus, c.lastCmdline)
 	} else if res.betel != nil {
 		model = betelModelInfo(props, res.betel, c.lastCmdline)
 	} else {
@@ -835,12 +949,19 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 			model.TotalSlots = fptr(float64(len(res.slots)))
 		}
 	}
-	slots := buildSlots(res.slots)
+	var slots []Slot
+	if engine == enginePyroclast {
+		slots = pyroclastSlots(model, res.pyroStats, res.pyroStatus)
+	} else {
+		slots = buildSlots(res.slots)
+	}
 	recent := recentFor()
 	var live LiveState
 	switch {
 	case engine == engineStrata:
 		live = deriveStrataLive(model, res.strata, slots, recent)
+	case engine == enginePyroclast:
+		live = derivePyroclastLive(model, res.pyroStats, res.pyroStatus, slots, recent, res.metrics, intervalDecode, intervalPrompt)
 	case res.betel != nil:
 		slots = res.betel.buildSlots()
 		recent = res.betel.recentRequests()

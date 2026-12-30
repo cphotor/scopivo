@@ -28,6 +28,10 @@ type fakeServer struct {
 	metricsBody     string
 	telemetryStatus int
 	telemetryBody   string
+	statsStatus     int
+	statsBody       string
+	statusStatus    int
+	statusBody      string
 }
 
 func newFakeServer() *fakeServer {
@@ -73,6 +77,16 @@ func (f *fakeServer) clearTelemetry() {
 	defer f.mu.Unlock()
 	f.telemetryStatus, f.telemetryBody = 0, ""
 }
+func (f *fakeServer) setStats(code int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statsStatus, f.statsBody = code, body
+}
+func (f *fakeServer) setStatusJSON(code int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statusStatus, f.statusBody = code, body
+}
 
 func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
@@ -90,6 +104,18 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		resp(f.slotsStatus, f.slotsBody)
 	case "/metrics":
 		resp(f.metricsStatus, f.metricsBody)
+	case "/stats":
+		if f.statsStatus == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		resp(f.statsStatus, f.statsBody)
+	case "/status":
+		if f.statusStatus == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		resp(f.statusStatus, f.statusBody)
 	case "/betelgeuse/telemetry":
 		if f.telemetryStatus == 0 {
 			http.NotFound(w, r)

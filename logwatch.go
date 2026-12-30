@@ -554,6 +554,86 @@ func findStrataProcess(port int, procRoot string) (procDetails, bool) {
 	return procDetails{}, false
 }
 
+func findPyroclastProcess(port int, procRoot string) (procDetails, bool) {
+	if procRoot == "" {
+		procRoot = "/proc"
+	}
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return procDetails{}, false
+	}
+	var pids []int
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(e.Name())
+		if err == nil {
+			pids = append(pids, pid)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(pids)))
+	for _, pid := range pids {
+		cmdlineBytes, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cmdline"))
+		if err != nil || len(cmdlineBytes) == 0 {
+			continue
+		}
+		parts := bytes.Split(bytes.TrimRight(cmdlineBytes, "\x00"), []byte{0})
+		args := make([]string, 0, len(parts))
+		for _, p := range parts {
+			args = append(args, string(p))
+		}
+		if len(args) == 0 || filepath.Base(args[0]) != "pyroclast" {
+			continue
+		}
+		isServe := false
+		for _, a := range args[1:] {
+			if a == "serve" {
+				isServe = true
+				break
+			}
+		}
+		if !isServe {
+			continue
+		}
+		// Pyroclast listens on a comma-separated list of ports, default 8083,8082.
+		ports := map[int]bool{8083: true, 8082: true}
+		for i := 1; i < len(args); i++ {
+			spec := ""
+			if args[i] == "--port" && i+1 < len(args) {
+				spec = args[i+1]
+				i++
+			} else if strings.HasPrefix(args[i], "--port=") {
+				spec = strings.TrimPrefix(args[i], "--port=")
+			}
+			if spec == "" {
+				continue
+			}
+			parsed := map[int]bool{}
+			for _, p := range strings.Split(spec, ",") {
+				if v, err := strconv.Atoi(strings.TrimSpace(p)); err == nil {
+					parsed[v] = true
+				}
+			}
+			ports = parsed
+		}
+		if port != 0 && !ports[port] {
+			continue
+		}
+		info := procDetails{PID: pid, Cmdline: args, StartEpoch: procStartEpoch(pid, procRoot)}
+		if link, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(pid), "fd", "1")); err == nil {
+			link = strings.TrimSuffix(link, " (deleted)")
+			if filepath.IsAbs(link) && !strings.HasPrefix(link, "/dev/") && !strings.HasPrefix(link, "/proc/") {
+				if st, err := os.Stat(link); err == nil && st.Mode().IsRegular() {
+					info.LogPath = link
+				}
+			}
+		}
+		return info, true
+	}
+	return procDetails{}, false
+}
+
 func fallbackLogPath(paths ...string) string {
 	if len(paths) == 0 {
 		paths = []string{"/tmp/opencode/muse-model.log", "/tmp/opencode/minicpm5-model.log"}

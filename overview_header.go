@@ -83,6 +83,8 @@ func renderHeader(p painter, width int, snap Snapshot, opts renderOptions) strin
 		engineLabel = "STRATA"
 	case engineBetelgeuse:
 		engineLabel = "BETELGEUSE"
+	case enginePyroclast:
+		engineLabel = "PYROCLAST"
 	}
 	prefix := engineLabel + "  Overview   "
 	mcol := markerColor(p.th, marker)
