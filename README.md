@@ -4,6 +4,30 @@ A terminal TUI for monitoring local LLM inference backends: supports llama.cpp (
 
 Current scope implements only Overview (view 1); see `SCOPIVO.md` for the design and future plans, and `CHANGELOG.md` for release history.
 
+## Platforms and Releases
+
+| Platform | Status | Notes |
+| --- | --- | --- |
+| Linux x86-64 (`linux-amd64`) | Supported | Full telemetry, log/process discovery, and hardware sampling. |
+| Linux ARM64 (`linux-arm64`) | Supported | Same feature set, built as a static binary. |
+| macOS | Not supported | Compiles, but hardware sampling and `/proc`-based process/log discovery are unavailable. |
+| Windows | Not supported | Requires Unix-only APIs and Linux `/proc`/`/sys` telemetry. |
+
+GitHub Releases publish static Linux binaries for every `v*` tag:
+
+- `scopivo-linux-amd64`
+- `scopivo-linux-arm64`
+- `SHA256SUMS`
+
+Download the binary for your architecture from [Releases](https://github.com/cphotor/scopivo/releases/latest), then verify and run it:
+
+```bash
+chmod +x scopivo-linux-amd64
+./scopivo-linux-amd64 --version
+```
+
+The release tag must match the version in `main.go` (`v0.1.1` for `0.1.1`); the workflow rejects mismatched tags.
+
 ## Build
 
 ```bash

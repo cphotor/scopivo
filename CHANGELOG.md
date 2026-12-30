@@ -7,6 +7,10 @@ and this project uses its initial release tag (`0.1.0`) as the version baseline.
 
 ## [Unreleased]
 
+### Added
+
+- GitHub Actions release workflow that builds static Linux x86-64 and ARM64 binaries for `v*` tags and publishes them to GitHub Releases with a SHA-256 checksum file; README documents supported platforms and release downloads.
+
 ### Changed
 
 - Pyroclast Overview now shows a scrollable history of recent requests with timestamps, status, tokens, speed and duration from the engine completion log, falling back to the latest request from `/stats` when no log is available.

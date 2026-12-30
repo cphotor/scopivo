@@ -12,7 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-const version = "0.1.1"
+var version = "0.1.1"
 
 func main() {
 	fs := flag.NewFlagSet("scopivo", flag.ContinueOnError)
