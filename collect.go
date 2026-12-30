@@ -39,6 +39,7 @@ type Collector struct {
 	metricsInt  MetricsInterval
 	history     map[string][]*float64
 	logw        *LogWatcher
+	pyroLive    pyroclastLiveState
 	logPath     string
 	seenPid     int
 	procPid     int
@@ -181,6 +182,7 @@ func (c *Collector) resetRuntime() {
 	c.metricsInt = MetricsInterval{}
 	c.history = map[string][]*float64{}
 	c.logw = nil
+	c.pyroLive = pyroclastLiveState{}
 	c.logPath = ""
 	c.seenPid = 0
 	c.procPid = 0
@@ -191,13 +193,12 @@ func (c *Collector) resetRuntime() {
 }
 
 func engineUsesSourceRecent(engine string) bool {
-	return engine == engineStrata || engine == enginePyroclast
+	return engine == engineStrata
 }
 
 func (c *Collector) prepareLog(now float64, engine string) {
 	port := portFromURL(c.cfg.URL)
 	if engine == enginePyroclast {
-		c.logw = nil
 		info, ok := findPyroclastProcess(port, "/proc")
 		desired := ""
 		if c.cfg.LogPath != "" {
@@ -205,7 +206,26 @@ func (c *Collector) prepareLog(now float64, engine string) {
 		} else if ok && info.LogPath != "" {
 			desired = info.LogPath
 		}
-		c.logPath = desired
+		if desired != "" {
+			newProc := ok && c.seenPid != 0 && info.PID != c.seenPid
+			if newProc {
+				c.pyroLive = pyroclastLiveState{}
+			}
+			if c.logw == nil || c.logw.path != desired || newProc {
+				start := 0.0
+				if ok {
+					start = info.StartEpoch
+				}
+				c.logw = newLogWatcher(desired, start, c.now)
+			} else if ok && info.StartEpoch > 0 && c.logw.procStart == 0 {
+				c.logw.procStart = info.StartEpoch
+			}
+			_ = c.logw.Poll()
+			c.logPath = desired
+		} else {
+			c.logw = nil
+			c.logPath = ""
+		}
 		if ok {
 			c.seenPid = info.PID
 			c.procPid = info.PID
@@ -836,12 +856,19 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 	var sourceRecent []RequestRecord
 	if engine == engineStrata && res.strata != nil {
 		sourceRecent = strataRecent(res.strata)
-	} else if engine == enginePyroclast && res.pyroStats != nil {
-		sourceRecent = pyroclastRecent(res.pyroStats)
 	}
 	recentFor := func() []RequestRecord {
 		if engineUsesSourceRecent(engine) {
 			return sourceRecent
+		}
+		if engine == enginePyroclast {
+			if len(logRecent) > 0 {
+				return logRecent
+			}
+			if res.pyroStats != nil {
+				return pyroclastRecent(res.pyroStats)
+			}
+			return nil
 		}
 		return logRecent
 	}
@@ -950,8 +977,10 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 		}
 	}
 	var slots []Slot
+	var pyroObs pyroclastObserved
 	if engine == enginePyroclast {
-		slots = pyroclastSlots(model, res.pyroStats, res.pyroStatus)
+		pyroObs = c.pyroLive.observe(now, res.pyroStats, res.pyroStatus)
+		slots = pyroclastSlots(model, res.pyroStats, res.pyroStatus, pyroObs)
 	} else {
 		slots = buildSlots(res.slots)
 	}
@@ -961,7 +990,7 @@ func (c *Collector) Poll(ctx context.Context) (Snapshot, error) {
 	case engine == engineStrata:
 		live = deriveStrataLive(model, res.strata, slots, recent)
 	case engine == enginePyroclast:
-		live = derivePyroclastLive(model, res.pyroStats, res.pyroStatus, slots, recent, res.metrics, intervalDecode, intervalPrompt)
+		live = derivePyroclastLive(model, res.pyroStats, res.pyroStatus, slots, recent, res.metrics, pyroObs)
 	case res.betel != nil:
 		slots = res.betel.buildSlots()
 		recent = res.betel.recentRequests()

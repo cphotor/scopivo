@@ -17,7 +17,7 @@ const version = "0.1.1"
 func main() {
 	fs := flag.NewFlagSet("scopivo", flag.ContinueOnError)
 	urlFlag := fs.String("url", "http://127.0.0.1:8081", "engine server base URL (llama.cpp, BetelgeuseRDNA2, Strata, or Pyroclast, auto-detected)")
-	logFlag := fs.String("log", "", "llama-server / bel-server log path (default: auto-detect from process; Strata and Pyroclast use HTTP telemetry)")
+	logFlag := fs.String("log", "", "llama-server / bel-server / Pyroclast log path (default: auto-detect from process; Strata uses HTTP telemetry)")
 	interval := fs.Duration("interval", time.Second, "poll interval")
 	once := fs.Bool("once", false, "print one plain-text snapshot and exit")
 	asJSON := fs.Bool("json", false, "print one JSON snapshot and exit")

@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses its initial release tag (`0.1.0`) as the version baseline.
 
+## [Unreleased]
+
+### Changed
+
+- Pyroclast Overview now shows a scrollable history of recent requests with timestamps, status, tokens, speed and duration from the engine completion log, falling back to the latest request from `/stats` when no log is available.
+- Pyroclast Overview now shows live context fill and prompt/generation speed while a request is running, including thinking tokens and single-slot servers, instead of waiting for the request to finish; values that are not known yet stay unavailable.
+
 ## [0.1.1] - 2026-12-30
 
 ### Added

@@ -117,6 +117,73 @@ func TestLogWatcherCancelledAndHalfLine(t *testing.T) {
 	}
 }
 
+func TestLogWatcherPyroclastAnswers(t *testing.T) {
+	log := `01:00:00Z read 198 of 133144 tokens in 0.80 s | wrote 196 at 136.7 tok/s, 9.80 per pass | tool_calls
+01:00:05Z read 1635 of 134974 tokens in 5.78 s (282.8 tok/s) | wrote 1164 at 55.0 tok/s, 3.39 per pass, 60% of experts in VRAM | stop
+01:00:10Z [2] read 5 of 900 tokens in 0.05 s (conversation restored) | wrote 300 at 240.1 tok/s, 2.90 per pass | 1 picture(s) | stop
+01:00:15Z read 1611 of 139116 tokens in 5.81 s | wrote 805 at 54.0 tok/s, 3.35 per pass | cancelled
+01:00:20Z read 10 of 20 tokens in 0.10 s | wrote 1 at 0.0 tok/s, 1.00 per pass | stop
+`
+	w, _ := testLogWatcher(t, log, 0)
+	if err := w.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	got := w.Recent()
+	if len(got) != 5 {
+		t.Fatalf("recent = %d, want 5", len(got))
+	}
+	check := func(name string, got *float64, want float64) {
+		t.Helper()
+		if got == nil || math.Abs(*got-want) > 0.05 {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	r := got[4]
+	if r.Slot != 0 || r.Status != "Done" || r.Time != 3600 {
+		t.Errorf("oldest identity = %+v", r)
+	}
+	check("prompt", r.PromptTokens, 133144)
+	check("reused", r.ReusedTokens, 132946)
+	check("output", r.OutputTokens, 196)
+	check("tps", r.TPS, 136.7)
+	check("prompt_ms", r.PromptEvalMS, 800)
+	check("prompt_tps", r.PromptEvalTPS, 247.5)
+	check("eval_ms", r.EvalMS, 195.0/136.7*1000.0)
+	check("duration", r.DurationS, 0.8+195.0/136.7)
+	check("ctx", r.CtxAfter, 133340)
+
+	r = got[3]
+	if r.Status != "Done" {
+		t.Errorf("experts line = %+v", r)
+	}
+	check("explicit prompt tps", r.PromptEvalTPS, 282.8)
+	check("explicit prompt ms", r.PromptEvalMS, 5780)
+
+	r = got[2]
+	if r.Slot != 2 || r.Status != "Done" || r.Time != 3610 {
+		t.Errorf("multi-slot/restored line = %+v", r)
+	}
+	check("restored prompt", r.PromptTokens, 900)
+	check("restored reused", r.ReusedTokens, 895)
+	check("restored prompt tps", r.PromptEvalTPS, 100)
+	check("restored ctx", r.CtxAfter, 1200)
+
+	r = got[1]
+	if r.Status != "Stopped" || r.Note != "cancelled" {
+		t.Errorf("cancelled line = %+v", r)
+	}
+
+	r = got[0]
+	if r.Status != "Done" || r.Time != 3620 {
+		t.Errorf("single-token line = %+v", r)
+	}
+	if r.TPS != nil || r.EvalMS != nil || r.TotalMS != nil || r.DurationS != nil {
+		t.Errorf("single-token write timing must stay nil: %+v", r)
+	}
+	check("single-token prompt", r.PromptTokens, 20)
+	check("single-token output", r.OutputTokens, 1)
+}
+
 func TestLogWatcherTruncateAndRotate(t *testing.T) {
 	w, path := testLogWatcher(t, task42Log+"0.07.500.000 I slot      release: id  0 | task 42 | stop processing: n_tokens = 1100, truncated = 0\n", 1000)
 	if err := w.Poll(); err != nil {

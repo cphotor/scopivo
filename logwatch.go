@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,6 +32,7 @@ var (
 	reLaunch     = regexp.MustCompile(`launch_slot_:\s*id\s+(\d+)\s*\|\s*task\s+(\d+)`)
 	reRelease    = regexp.MustCompile(`release:\s*id\s+(\d+)\s*\|\s*task\s+(\d+)\s*\|\s*stop processing:\s*n_tokens\s*=\s*(\d+),\s*truncated\s*=\s*(\d+)`)
 	reCancel     = regexp.MustCompile(`srv\s+stop:\s*cancel task,\s*id_task\s*=\s*(\d+)`)
+	rePyroAnswer = regexp.MustCompile(`^(\d{2}):(\d{2}):(\d{2})Z (?:\[(\d+)\] )?read (\d+) of (\d+) tokens in ([\d.]+) s(?: \(([\d.]+) tok/s\))?.*? \| wrote (\d+) at ([\d.]+) tok/s, ([\d.]+) per pass(.*)$`)
 )
 
 type taskState struct {
@@ -178,6 +180,10 @@ func (w *LogWatcher) task(id, slot int) *taskState {
 }
 
 func (w *LogWatcher) parseLine(line string) {
+	if m := rePyroAnswer.FindStringSubmatch(line); m != nil {
+		w.addPyroclastAnswer(m)
+		return
+	}
 	if strings.Contains(line, "print_timing:") {
 		m := reTimingHead.FindStringSubmatch(line)
 		if m == nil {
@@ -264,6 +270,94 @@ func (w *LogWatcher) parseLine(line string) {
 				t.cancelled = true
 			}
 		}
+	}
+}
+
+func (w *LogWatcher) pyroclastLineTime(h, m, s int) float64 {
+	now := w.nowFn()
+	day := math.Floor(now/86400) * 86400
+	t := day + float64(h*3600+m*60+s)
+	if t > now+2 {
+		t -= 86400
+	}
+	return t
+}
+
+// addPyroclastAnswer turns one Pyroclast completion summary line into a
+// RequestRecord. The line format is:
+//
+//	01:51:45Z [slot] read FRESH of TOTAL tokens in X.XX s[(R tok/s)][ (conversation restored)] | wrote N at TPS tok/s, STEP per pass[, P% of experts in VRAM][ | ...] | finish
+func (w *LogWatcher) addPyroclastAnswer(m []string) {
+	h, _ := strconv.Atoi(m[1])
+	min, _ := strconv.Atoi(m[2])
+	sec, _ := strconv.Atoi(m[3])
+	slot := 0
+	if m[4] != "" {
+		slot, _ = strconv.Atoi(m[4])
+	}
+	fresh, _ := strconv.Atoi(m[5])
+	total, _ := strconv.Atoi(m[6])
+	readSec, _ := strconv.ParseFloat(m[7], 64)
+	readTPS := 0.0
+	if m[8] != "" {
+		readTPS, _ = strconv.ParseFloat(m[8], 64)
+	} else if readSec > 0 && fresh > 0 {
+		readTPS = float64(fresh) / readSec
+	}
+	wrote, _ := strconv.Atoi(m[9])
+	tps, _ := strconv.ParseFloat(m[10], 64)
+	finish := ""
+	if i := strings.LastIndex(m[12], " | "); i >= 0 {
+		finish = strings.TrimSpace(m[12][i+3:])
+	}
+	status := ""
+	note := ""
+	switch finish {
+	case "stop", "length", "tool_calls":
+		status = "Done"
+	case "cancelled":
+		status = "Stopped"
+		note = "cancelled"
+	case "broken off":
+		status = "Stopped"
+		note = "broken off"
+	}
+	rec := RequestRecord{
+		Slot:   slot,
+		Time:   w.pyroclastLineTime(h, min, sec),
+		Status: status,
+		Note:   note,
+	}
+	rec.PromptTokens = fptr(float64(total))
+	if total >= fresh {
+		rec.ReusedTokens = fptr(float64(total - fresh))
+	}
+	rec.OutputTokens = fptr(float64(wrote))
+	if tps > 0 {
+		rec.TPS = fptr(tps)
+	}
+	if readSec > 0 || fresh > 0 {
+		readMS := readSec * 1000
+		rec.PromptEvalMS = fptr(readMS)
+		if readTPS > 0 {
+			rec.PromptEvalTPS = fptr(readTPS)
+		}
+	}
+	if wrote > 1 && tps > 0 {
+		evalMS := float64(wrote-1) / tps * 1000
+		rec.EvalMS = fptr(evalMS)
+		if rec.PromptEvalMS != nil {
+			totalMS := *rec.PromptEvalMS + evalMS
+			rec.TotalMS = fptr(totalMS)
+			rec.DurationS = fptr(totalMS / 1000.0)
+		}
+	}
+	if total+wrote > 0 {
+		rec.CtxAfter = fptr(float64(total + wrote))
+	}
+	w.recent = append([]RequestRecord{rec}, w.recent...)
+	if len(w.recent) > maxRecentLogs {
+		w.recent = w.recent[:maxRecentLogs]
 	}
 }
 

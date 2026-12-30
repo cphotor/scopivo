@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // Pyroclast HTTP JSON shapes (/stats, /status). Only fields used by the
 // Overview are decoded; absent fields stay nil so the UI shows "--".
@@ -50,6 +53,261 @@ type pyroclastStatusRaw struct {
 	PromptTokens *float64 `json:"prompt_tokens"`
 	Generated    *float64 `json:"generated"`
 	Model        string   `json:"model"`
+}
+
+type pyroclastMark struct {
+	At     float64
+	Tokens float64
+}
+
+type pyroclastPromptInfo struct {
+	Total float64
+	Had   float64
+	Read  float64
+	MS    float64
+}
+
+type pyroclastObserved struct {
+	State           string
+	Queued          int
+	Prompts         map[int]pyroclastPromptInfo
+	SingleGenerated *float64
+	SingleSpeed     *float64
+	SlotSpeeds      map[int]*float64
+}
+
+func (o pyroclastObserved) promptFor(slot int) (pyroclastPromptInfo, bool) {
+	if o.Prompts == nil {
+		return pyroclastPromptInfo{}, false
+	}
+	info, ok := o.Prompts[slot]
+	return info, ok
+}
+
+const (
+	pyroclastPaceWindow = 1.6
+	pyroclastPaceSpan   = 0.9
+	pyroclastMaxMarks   = 40
+)
+
+func pyroclastPace(k []pyroclastMark) *float64 {
+	if len(k) < 2 {
+		return nil
+	}
+	end := k[len(k)-1]
+	if end.At-k[0].At < pyroclastPaceSpan {
+		return nil
+	}
+	from := k[len(k)-2]
+	for _, m := range k[:len(k)-1] {
+		if end.At-m.At <= pyroclastPaceWindow {
+			from = m
+			break
+		}
+	}
+	dt := end.At - from.At
+	if dt <= 0 {
+		return nil
+	}
+	delta := end.Tokens - from.Tokens
+	if delta <= 0 {
+		return nil
+	}
+	return fptr(delta / dt)
+}
+
+func pyroclastAddMark(k []pyroclastMark, at, tokens float64) []pyroclastMark {
+	if len(k) > 0 && k[len(k)-1].Tokens > tokens {
+		k = nil
+	}
+	if len(k) >= pyroclastMaxMarks {
+		k = append([]pyroclastMark(nil), k[len(k)-pyroclastMaxMarks+1:]...)
+	}
+	return append(k, pyroclastMark{At: at, Tokens: tokens})
+}
+
+func pyroclastFrontSlot(stats *pyroclastStatsRaw) (int, bool) {
+	if stats == nil || len(stats.Prompt) < 2 {
+		return 0, false
+	}
+	if len(stats.Agents) == 0 {
+		return 0, true
+	}
+	for _, a := range stats.Agents {
+		if a.State == "reading" && a.Read != nil && a.Prompt != nil &&
+			int(*a.Read) == int(stats.Prompt[0]) && int(*a.Prompt) == int(stats.Prompt[1]) {
+			return a.Slot, true
+		}
+	}
+	for _, a := range stats.Agents {
+		if a.State == "reading" {
+			return a.Slot, true
+		}
+	}
+	return 0, false
+}
+
+func pyroclastTimingsKey(last *pyroclastTimingsRaw) string {
+	if last == nil {
+		return ""
+	}
+	vals := []*float64{
+		last.CacheN, last.PromptN, last.PromptMS, last.PromptPerSecond,
+		last.PredictedN, last.PredictedMS, last.PredictedPerSecond,
+		last.DraftN, last.DraftNAccepted, last.ExpertN, last.ExpertNVram,
+	}
+	var b strings.Builder
+	for _, v := range vals {
+		if v == nil {
+			b.WriteString("-")
+		} else {
+			b.WriteString(strconv.FormatFloat(*v, 'g', -1, 64))
+		}
+		b.WriteByte(';')
+	}
+	return b.String()
+}
+
+// pyroclastLiveState remembers /stats facts between polls so single-slot
+// generation can report context fill and live decode speed even though
+// /stats does not expose an agent lane for it.
+type pyroclastLiveState struct {
+	lastState    string
+	lastTimings  string
+	haveTimings  bool
+	prompts      map[int]pyroclastPromptInfo
+	singleBase   float64
+	singleBaseOK bool
+	singleMarks  []pyroclastMark
+	slotMarks    map[int][]pyroclastMark
+}
+
+func (t *pyroclastLiveState) resetActive() {
+	t.prompts = nil
+	t.singleBase = 0
+	t.singleBaseOK = false
+	t.singleMarks = nil
+	t.slotMarks = nil
+}
+
+func (t *pyroclastLiveState) observe(now float64, stats *pyroclastStatsRaw, status *pyroclastStatusRaw) pyroclastObserved {
+	state, queued := pyroclastStatusState(status, stats)
+	obs := pyroclastObserved{State: state, Queued: queued, SlotSpeeds: map[int]*float64{}}
+	if stats == nil {
+		t.resetActive()
+		t.lastState = state
+		return obs
+	}
+	single := len(stats.Agents) == 0
+	key := pyroclastTimingsKey(stats.Last)
+	if !t.haveTimings {
+		t.haveTimings = true
+		t.lastTimings = key
+	} else if key != t.lastTimings {
+		if single {
+			// A request completed between polls: do not carry its prompt or
+			// token baseline into the next answer.
+			t.resetActive()
+		} else {
+			// With several slots another slot may still be writing when one
+			// finishes: keep only prompt facts that still match an active slot.
+			for slot, info := range t.prompts {
+				keep := false
+				for _, a := range stats.Agents {
+					if a.Slot == slot && a.State != "idle" && a.Prompt != nil && int(*a.Prompt) == int(info.Total) {
+						keep = true
+						break
+					}
+				}
+				if !keep {
+					delete(t.prompts, slot)
+				}
+			}
+		}
+		t.lastTimings = key
+	}
+	if single && state == "Reading" && t.lastState != "Reading" {
+		// A new single-slot prompt starts: drop any previous prompt/answer.
+		t.resetActive()
+	}
+	if !single {
+		// A multi-slot agent keeps prompt facts only while that same prompt
+		// is active; idle slots and new prompts must not reuse old cache stats.
+		for slot, info := range t.prompts {
+			keep := false
+			for _, a := range stats.Agents {
+				if a.Slot == slot && a.State != "idle" && a.Prompt != nil && int(*a.Prompt) == int(info.Total) {
+					keep = true
+					break
+				}
+			}
+			if !keep {
+				delete(t.prompts, slot)
+			}
+		}
+	}
+	if len(stats.Prompt) >= 4 {
+		if slot, ok := pyroclastFrontSlot(stats); ok {
+			if t.prompts == nil {
+				t.prompts = map[int]pyroclastPromptInfo{}
+			}
+			t.prompts[slot] = pyroclastPromptInfo{
+				Total: stats.Prompt[1],
+				Had:   stats.Prompt[2],
+				Read:  stats.Prompt[0],
+				MS:    stats.Prompt[3],
+			}
+		}
+	}
+	switch state {
+	case "Reading":
+		if single {
+			t.singleMarks = nil
+			if t.lastState != "Reading" {
+				t.singleBaseOK = false
+			}
+			if stats.TokensTotal != nil {
+				t.singleBase = *stats.TokensTotal
+				t.singleBaseOK = true
+			}
+		} else {
+			t.slotMarks = nil
+		}
+	case "Generating":
+		if single {
+			if t.lastState != "Generating" {
+				t.singleMarks = nil
+			}
+			if stats.TokensTotal != nil {
+				total := *stats.TokensTotal
+				if t.singleBaseOK && total >= t.singleBase {
+					obs.SingleGenerated = fptr(total - t.singleBase)
+				}
+				t.singleMarks = pyroclastAddMark(t.singleMarks, now, total)
+				obs.SingleSpeed = pyroclastPace(t.singleMarks)
+			}
+		} else {
+			if t.slotMarks == nil {
+				t.slotMarks = map[int][]pyroclastMark{}
+			}
+			for _, a := range stats.Agents {
+				if a.State == "writing" && a.Written != nil {
+					k := pyroclastAddMark(t.slotMarks[a.Slot], now, *a.Written)
+					t.slotMarks[a.Slot] = k
+					if speed := pyroclastPace(k); speed != nil {
+						obs.SlotSpeeds[a.Slot] = speed
+					}
+				} else {
+					delete(t.slotMarks, a.Slot)
+				}
+			}
+		}
+	default:
+		t.resetActive()
+	}
+	obs.Prompts = t.prompts
+	t.lastState = state
+	return obs
 }
 
 func pyroclastRecent(raw *pyroclastStatsRaw) []RequestRecord {
@@ -132,7 +390,7 @@ func pyroclastModelInfo(props *propsResponse, health healthResponse, stats *pyro
 	return model
 }
 
-func pyroclastSlots(model ModelInfo, stats *pyroclastStatsRaw, status *pyroclastStatusRaw) []Slot {
+func pyroclastSlots(model ModelInfo, stats *pyroclastStatsRaw, status *pyroclastStatusRaw, obs pyroclastObserved) []Slot {
 	nctx := 0
 	if model.NCtx != nil && *model.NCtx > 0 {
 		nctx = int(*model.NCtx)
@@ -165,6 +423,29 @@ func pyroclastSlots(model ModelInfo, stats *pyroclastStatsRaw, status *pyroclast
 				// Agent read counts every prompt token known so far, cached or fresh.
 				s.Processed = int(*a.Read)
 			}
+			if info, ok := obs.promptFor(a.Slot); ok && a.Prompt != nil && int(*a.Prompt) == int(info.Total) {
+				s.Cache = int(info.Had)
+				freshTotal := int(info.Total - info.Had)
+				if freshTotal < 0 {
+					freshTotal = 0
+				}
+				if a.Read != nil {
+					readNow := int(*a.Read) - int(info.Had)
+					if readNow < 0 {
+						readNow = 0
+					}
+					if readNow > freshTotal {
+						readNow = freshTotal
+					}
+					s.Processed = readNow
+					if s.State == "Reading" && freshTotal > 0 {
+						s.PromptProgress = fptr(float64(readNow) / float64(freshTotal))
+					}
+					if s.State == "Reading" && info.MS > 0 && readNow > 0 {
+						s.PromptTPS = fptr(float64(readNow) / (info.MS / 1000.0))
+					}
+				}
+			}
 			if a.Written != nil {
 				s.Decoded = int(*a.Written)
 			}
@@ -177,59 +458,32 @@ func pyroclastSlots(model ModelInfo, stats *pyroclastStatsRaw, status *pyroclast
 					}
 				}
 			}
+			if speed := obs.SlotSpeeds[a.Slot]; speed != nil {
+				s.TG = copyF(speed)
+			}
 			out = append(out, s)
 		}
 		return out
 	}
 
 	// Pyroclast omits the agents array when only one slot is configured.
-	// Fill a single slot from /status and the front-lane prompt tuple.
+	// Fill a single slot from /status and the front-lane prompt tuple, keeping
+	// the last prompt and token baseline across the reading-to-writing switch.
 	s := Slot{ID: 0, NCtx: nctx, State: "Idle"}
-	busy := false
-	phase := ""
-	if status != nil {
-		if status.Busy != nil {
-			busy = *status.Busy
+	if obs.State == "Reading" || obs.State == "Generating" {
+		s.IsProcessing = true
+		s.State = obs.State
+	}
+	generating := s.IsProcessing && s.State == "Generating"
+	if info, ok := obs.promptFor(0); ok && (s.IsProcessing || generating) {
+		s.PromptTokens = int(info.Total)
+		s.Cache = int(info.Had)
+		fresh := int(info.Total - info.Had)
+		if fresh < 0 {
+			fresh = 0
 		}
-		phase = strings.ToLower(status.Phase)
-	}
-	if stats != nil && stats.Active != nil && *stats.Active > 0 {
-		busy = true
-	}
-	running := -1
-	if status != nil && status.Running != nil {
-		running = int(*status.Running)
-	}
-	if running < 0 && stats != nil && stats.Active != nil {
-		active := int(*stats.Active)
-		queued := 0
-		if stats.Queued != nil {
-			queued = int(*stats.Queued)
-		}
-		running = active - queued
-		if running < 0 {
-			running = 0
-		}
-	}
-	if busy && running != 0 {
-		switch phase {
-		case "decode", "generating":
-			s.IsProcessing = true
-			s.State = "Generating"
-		case "prefill", "reading":
-			s.IsProcessing = true
-			s.State = "Reading"
-		default:
-			if stats != nil && stats.Decoding != nil && *stats.Decoding > 0 {
-				s.IsProcessing = true
-				s.State = "Generating"
-			} else if stats != nil && len(stats.Prompt) >= 2 {
-				s.IsProcessing = true
-				s.State = "Reading"
-			} else {
-				s.IsProcessing = true
-				s.State = "Reading"
-			}
+		if generating {
+			s.Processed = fresh
 		}
 	}
 	if stats != nil && len(stats.Prompt) >= 2 {
@@ -252,6 +506,24 @@ func pyroclastSlots(model ModelInfo, stats *pyroclastStatsRaw, status *pyroclast
 				fresh = totalFresh
 			}
 			s.PromptProgress = fptr(float64(fresh) / float64(totalFresh))
+			if s.State == "Reading" && len(stats.Prompt) >= 4 && stats.Prompt[3] > 0 && fresh > 0 {
+				s.PromptTPS = fptr(float64(fresh) / (stats.Prompt[3] / 1000.0))
+			}
+		}
+	}
+	if generating {
+		if gen := obs.SingleGenerated; gen != nil {
+			s.Decoded = int(*gen)
+			if info, ok := obs.promptFor(0); ok && info.Total > 0 {
+				used := info.Total + *gen
+				s.CtxUsed = fptr(used)
+				if nctx > 0 {
+					s.CtxPct = fptr(used / float64(nctx) * 100)
+				}
+			}
+		}
+		if speed := obs.SingleSpeed; speed != nil {
+			s.TG = copyF(speed)
 		}
 	}
 	if s.IsProcessing && s.State == "Reading" && s.PromptTokens > 0 {
@@ -340,13 +612,13 @@ func pyroclastStatusState(status *pyroclastStatusRaw, stats *pyroclastStatsRaw) 
 		return "Idle", queued
 	case running == 0 && queued > 0:
 		return "Queued", queued
-	case phase == "prefill" || phase == "reading":
-		return "Reading", queued
-	case phase == "decode" || phase == "generating":
-		return "Generating", queued
 	case stats != nil && stats.Decoding != nil && *stats.Decoding > 0:
 		return "Generating", queued
 	case stats != nil && len(stats.Prompt) >= 2:
+		return "Reading", queued
+	case phase == "decode" || phase == "generating":
+		return "Generating", queued
+	case phase == "prefill" || phase == "reading":
 		return "Reading", queued
 	case busy:
 		return "Reading", queued
@@ -355,11 +627,14 @@ func pyroclastStatusState(status *pyroclastStatusRaw, stats *pyroclastStatsRaw) 
 	}
 }
 
-func derivePyroclastLive(model ModelInfo, stats *pyroclastStatsRaw, status *pyroclastStatusRaw, slots []Slot, recent []RequestRecord, metrics Metrics, intervalDecode, intervalPrompt *float64) LiveState {
+func derivePyroclastLive(model ModelInfo, stats *pyroclastStatsRaw, status *pyroclastStatusRaw, slots []Slot, recent []RequestRecord, metrics Metrics, obs pyroclastObserved) LiveState {
 	if stats == nil && status == nil {
 		return errorLive(LiveState{}, "Model unavailable")
 	}
-	state, queued := pyroclastStatusState(status, stats)
+	state, queued := obs.State, obs.Queued
+	if state == "" {
+		state, queued = pyroclastStatusState(status, stats)
+	}
 	phaseText := map[string]string{
 		"Idle":       "Waiting for a request",
 		"Reading":    "Reading prompt",
@@ -401,6 +676,13 @@ func derivePyroclastLive(model ModelInfo, stats *pyroclastStatsRaw, status *pyro
 				live.ContextUsed = fptr(used)
 			}
 		}
+		if state == "Generating" && stats != nil && len(stats.Agents) == 0 && live.ContextUsed == nil {
+			if gen := obs.SingleGenerated; gen != nil {
+				if info, ok := obs.promptFor(0); ok && info.Total > 0 {
+					live.ContextUsed = fptr(info.Total + *gen)
+				}
+			}
+		}
 	}
 
 	switch state {
@@ -429,16 +711,18 @@ func derivePyroclastLive(model ModelInfo, stats *pyroclastStatsRaw, status *pyro
 			}
 		}
 		if live.Speed == nil {
-			if speed := positiveF(intervalPrompt); speed != nil {
-				live.Speed = speed
-				live.SpeedNote = "reading the prompt"
-			}
-		}
-		if live.Speed == nil {
 			live.SpeedNote = "unavailable"
 		}
 	case "Generating":
-		if speed := positiveF(intervalDecode); speed != nil {
+		var speed *float64
+		if stats != nil && len(stats.Agents) > 0 {
+			if haveAgent {
+				speed = copyF(obs.SlotSpeeds[agent.Slot])
+			}
+		} else {
+			speed = copyF(obs.SingleSpeed)
+		}
+		if speed != nil {
 			live.Speed = speed
 			live.SpeedNote = "now"
 		} else {
